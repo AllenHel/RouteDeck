@@ -2,12 +2,12 @@
 """Windows 任务栏独立分组（AppUserModelID）与高辨识度专属彩色图标管理。"""
 
 import ctypes
-from ctypes import wintypes
 from pathlib import Path
+import sys
 import threading
 from PIL import Image, ImageDraw, ImageFont
 
-from .config import ACCOUNTS, RUNTIME_DIR
+from .config import ACCOUNTS, IS_WINDOWS, RUNTIME_DIR
 
 ICONS_DIR = RUNTIME_DIR / "icons"
 
@@ -23,94 +23,97 @@ _TAGGED_HWNDS: dict[int, str] = {}
 _HICON_CACHE: dict[tuple[str, int], int] = {}
 _TAG_LOCK = threading.Lock()
 
-_shell32 = ctypes.windll.shell32
-_ole32 = ctypes.windll.ole32
-_user32 = ctypes.windll.user32
+if IS_WINDOWS:
+    from ctypes import wintypes
 
-WM_SETICON = 0x0080
-ICON_SMALL = 0
-ICON_BIG = 1
-IMAGE_ICON = 1
-LR_LOADFROMFILE = 0x0010
-SMTO_ABORTIFHUNG = 0x0002
-VT_LPWSTR = 31
+    _shell32 = ctypes.windll.shell32
+    _ole32 = ctypes.windll.ole32
+    _user32 = ctypes.windll.user32
 
-_ole32.CoTaskMemAlloc.argtypes = [ctypes.c_size_t]
-_ole32.CoTaskMemAlloc.restype = ctypes.c_void_p
-_ole32.PropVariantClear.argtypes = [ctypes.c_void_p]
-_ole32.PropVariantClear.restype = ctypes.c_long
-_shell32.SHGetPropertyStoreForWindow.argtypes = [
-    wintypes.HWND,
-    ctypes.c_void_p,
-    ctypes.POINTER(ctypes.c_void_p),
-]
-_shell32.SHGetPropertyStoreForWindow.restype = ctypes.c_long
-_user32.LoadImageW.argtypes = [
-    wintypes.HINSTANCE,
-    wintypes.LPCWSTR,
-    wintypes.UINT,
-    ctypes.c_int,
-    ctypes.c_int,
-    wintypes.UINT,
-]
-_user32.LoadImageW.restype = wintypes.HANDLE
-_user32.SendMessageTimeoutW.argtypes = [
-    wintypes.HWND,
-    wintypes.UINT,
-    wintypes.WPARAM,
-    wintypes.LPARAM,
-    wintypes.UINT,
-    wintypes.UINT,
-    ctypes.POINTER(ctypes.c_size_t),
-]
-_user32.SendMessageTimeoutW.restype = wintypes.LPARAM
+    WM_SETICON = 0x0080
+    ICON_SMALL = 0
+    ICON_BIG = 1
+    IMAGE_ICON = 1
+    LR_LOADFROMFILE = 0x0010
+    SMTO_ABORTIFHUNG = 0x0002
+    VT_LPWSTR = 31
 
-
-class GUID(ctypes.Structure):
-    _fields_ = [
-        ("Data1", wintypes.DWORD),
-        ("Data2", wintypes.WORD),
-        ("Data3", wintypes.WORD),
-        ("Data4", ctypes.c_ubyte * 8),
+    _ole32.CoTaskMemAlloc.argtypes = [ctypes.c_size_t]
+    _ole32.CoTaskMemAlloc.restype = ctypes.c_void_p
+    _ole32.PropVariantClear.argtypes = [ctypes.c_void_p]
+    _ole32.PropVariantClear.restype = ctypes.c_long
+    _shell32.SHGetPropertyStoreForWindow.argtypes = [
+        wintypes.HWND,
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
     ]
-
-
-class PROPERTYKEY(ctypes.Structure):
-    _pack_ = 4
-    _fields_ = [
-        ("fmtid", GUID),
-        ("pid", wintypes.DWORD),
+    _shell32.SHGetPropertyStoreForWindow.restype = ctypes.c_long
+    _user32.LoadImageW.argtypes = [
+        wintypes.HINSTANCE,
+        wintypes.LPCWSTR,
+        wintypes.UINT,
+        ctypes.c_int,
+        ctypes.c_int,
+        wintypes.UINT,
     ]
-
-
-class PROPVARIANT(ctypes.Structure):
-    _fields_ = [
-        ("vt", wintypes.USHORT),
-        ("wReserved1", wintypes.WORD),
-        ("wReserved2", wintypes.WORD),
-        ("wReserved3", wintypes.WORD),
-        ("pwszVal", ctypes.c_void_p),
-        ("padding", ctypes.c_void_p),
+    _user32.LoadImageW.restype = wintypes.HANDLE
+    _user32.SendMessageTimeoutW.argtypes = [
+        wintypes.HWND,
+        wintypes.UINT,
+        wintypes.WPARAM,
+        wintypes.LPARAM,
+        wintypes.UINT,
+        wintypes.UINT,
+        ctypes.POINTER(ctypes.c_size_t),
     ]
+    _user32.SendMessageTimeoutW.restype = wintypes.LPARAM
 
+    class GUID(ctypes.Structure):
+        _fields_ = [
+            ("Data1", wintypes.DWORD),
+            ("Data2", wintypes.WORD),
+            ("Data3", wintypes.WORD),
+            ("Data4", ctypes.c_ubyte * 8),
+        ]
 
-IID_IPROPERTYSTORE = GUID(
-    0x886D8EEB,
-    0x8CF2,
-    0x4446,
-    (ctypes.c_ubyte * 8)(0x8D, 0x02, 0xCD, 0xBA, 0x1D, 0xBD, 0xCF, 0x99),
-)
+    class PROPERTYKEY(ctypes.Structure):
+        _pack_ = 4
+        _fields_ = [
+            ("fmtid", GUID),
+            ("pid", wintypes.DWORD),
+        ]
 
-FMTID_APPUSERMODEL = GUID(
-    0x9F4C2855,
-    0x9F79,
-    0x4B39,
-    (ctypes.c_ubyte * 8)(0xA8, 0xD0, 0xE1, 0xD4, 0x2D, 0xE1, 0xD5, 0xF3),
-)
+    class PROPVARIANT(ctypes.Structure):
+        _fields_ = [
+            ("vt", wintypes.USHORT),
+            ("wReserved1", wintypes.WORD),
+            ("wReserved2", wintypes.WORD),
+            ("wReserved3", wintypes.WORD),
+            ("pwszVal", ctypes.c_void_p),
+            ("padding", ctypes.c_void_p),
+        ]
 
-PKEY_APPUSERMODEL_ID = PROPERTYKEY(FMTID_APPUSERMODEL, 5)
-PKEY_APPUSERMODEL_RELAUNCH_DISPLAYNAME = PROPERTYKEY(FMTID_APPUSERMODEL, 4)
-PKEY_APPUSERMODEL_RELAUNCH_ICON = PROPERTYKEY(FMTID_APPUSERMODEL, 3)
+    IID_IPROPERTYSTORE = GUID(
+        0x886D8EEB,
+        0x8CF2,
+        0x4446,
+        (ctypes.c_ubyte * 8)(0x8D, 0x02, 0xCD, 0xBA, 0x1D, 0xBD, 0xCF, 0x99),
+    )
+
+    FMTID_APPUSERMODEL = GUID(
+        0x9F4C2855,
+        0x9F79,
+        0x4B39,
+        (ctypes.c_ubyte * 8)(0xA8, 0xD0, 0xE1, 0xD4, 0x2D, 0xE1, 0xD5, 0xF3),
+    )
+
+    PKEY_APPUSERMODEL_ID = PROPERTYKEY(FMTID_APPUSERMODEL, 5)
+    PKEY_APPUSERMODEL_RELAUNCH_DISPLAYNAME = PROPERTYKEY(FMTID_APPUSERMODEL, 4)
+    PKEY_APPUSERMODEL_RELAUNCH_ICON = PROPERTYKEY(FMTID_APPUSERMODEL, 3)
+else:
+    _shell32 = None
+    _ole32 = None
+    _user32 = None
 
 
 def build_icon_specs(accounts: list[dict] = ACCOUNTS) -> dict[str, dict]:
@@ -137,6 +140,8 @@ def _pick_font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
         r"C:\Windows\Fonts\segoeuib.ttf",
         r"C:\Windows\Fonts\arialbd.ttf",
         r"C:\Windows\Fonts\msyhbd.ttc",
+        "/System/Library/Fonts/PingFang.ttc",
+        "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
     ):
         if Path(fp).exists():
             try:
@@ -235,6 +240,8 @@ def _set_prop_str(store_ptr: ctypes.c_void_p, set_value_fn, pkey: PROPERTYKEY, t
 
 def set_window_aumid(hwnd: int, aumid: str, display_name: str = "", icon_path: str = "") -> bool:
     """使用 Win32 IPropertyStore 为指定 HWND 设置独立任务栏分组 ID。"""
+    if not IS_WINDOWS or _ole32 is None or _shell32 is None:
+        return False
     co_hr = _ole32.CoInitializeEx(None, 0x2)
     store_ptr = ctypes.c_void_p()
     try:
@@ -270,6 +277,8 @@ def set_window_aumid(hwnd: int, aumid: str, display_name: str = "", icon_path: s
 
 def set_window_icons(hwnd: int, ico_path: Path) -> None:
     """向指定窗口发送大/小图标句柄以实时更新任务栏图标外观。"""
+    if not IS_WINDOWS or _user32 is None:
+        return
     big = _get_hicon(ico_path, 32)
     small = _get_hicon(ico_path, 16)
     res = ctypes.c_size_t()
@@ -281,6 +290,8 @@ def set_window_icons(hwnd: int, ico_path: Path) -> None:
 
 def apply_window_identity(hwnd: int, acc_id: str, force: bool = False) -> bool:
     """为指定账号窗口应用独立任务栏分组 ID 和专属彩色图标（带缓存防闪烁）。"""
+    if not IS_WINDOWS or _user32 is None:
+        return False
     specs = build_icon_specs(ACCOUNTS)
     spec = specs.get(acc_id)
     if not spec or not hwnd or not _user32.IsWindow(hwnd):

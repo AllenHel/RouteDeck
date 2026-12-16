@@ -1,9 +1,8 @@
 # -*- coding: utf-8 -*-
 """ary-ProxyMax 一体化总控面板与 API 服务（仅监听本机回环地址）。"""
 
-import ctypes
-from ctypes import wintypes
 import http.server
+import importlib.util
 import json
 import subprocess
 import sys
@@ -15,8 +14,12 @@ from .config import (
     APP_NAME,
     BASE_DIR,
     CHANNELS,
+    IS_MACOS,
+    IS_WINDOWS,
     PANEL_HOST,
     PANEL_PORT,
+    PLATFORM_NAME,
+    RUNTIME_DIR,
     STATIC_DIR,
     USING_EXAMPLE_CONFIG,
     append_log,
@@ -24,57 +27,106 @@ from .config import (
 from .guard_engine import GuardEngine
 
 _MUTEX_HANDLE = None
+_LOCK_FILE_FP = None
 
 
 def _acquire_single_instance_mutex(name: str = "Global\\AryProxyMaxServer") -> bool:
-    global _MUTEX_HANDLE
+    global _MUTEX_HANDLE, _LOCK_FILE_FP
+    if IS_WINDOWS:
+        try:
+            import ctypes
+
+            handle = ctypes.windll.kernel32.CreateMutexW(None, False, name)
+            last_err = ctypes.windll.kernel32.GetLastError()
+            _MUTEX_HANDLE = handle
+            return last_err != 183
+        except Exception:
+            return True
     try:
-        handle = ctypes.windll.kernel32.CreateMutexW(None, False, name)
-        last_err = ctypes.windll.kernel32.GetLastError()
-        _MUTEX_HANDLE = handle
-        return last_err != 183
+        import fcntl
+
+        RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
+        fp = (RUNTIME_DIR / ".server.lock").open("w", encoding="utf-8")
+        fcntl.flock(fp.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        _LOCK_FILE_FP = fp
+        return True
+    except OSError:
+        return False
     except Exception:
         return True
 
 
 def _show_or_launch_dock() -> dict:
-    """若悬浮条已在运行则强制置顶提示；否则脱离父进程拉起。"""
-    u32 = ctypes.windll.user32
-    WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-    found_hwnds: list[int] = []
+    """Windows 唤醒或拉起右侧悬浮条；macOS 检查或拉起顶部菜单栏常驻图标。"""
+    if IS_WINDOWS:
+        import ctypes
+        from ctypes import wintypes
 
-    def _cb(hwnd, _):
-        length = u32.GetWindowTextLengthW(hwnd)
-        if length > 0:
-            buf = ctypes.create_unicode_buffer(length + 1)
-            u32.GetWindowTextW(hwnd, buf, length + 1)
-            if buf.value == "代理总控悬浮条":
-                found_hwnds.append(int(hwnd))
-        return True
+        u32 = ctypes.windll.user32
+        WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        found_hwnds: list[int] = []
 
-    u32.EnumWindows(WNDENUMPROC(_cb), 0)
-    if found_hwnds:
-        hwnd = found_hwnds[0]
-        u32.ShowWindow(hwnd, 8)
-        u32.SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010)
-        return {"ok": True, "action": "focused", "message": "已将右侧悬浮条置顶显示"}
+        def _cb(hwnd, _):
+            length = u32.GetWindowTextLengthW(hwnd)
+            if length > 0:
+                buf = ctypes.create_unicode_buffer(length + 1)
+                u32.GetWindowTextW(hwnd, buf, length + 1)
+                if buf.value == "代理总控悬浮条":
+                    found_hwnds.append(int(hwnd))
+            return True
 
-    pyw = sys.executable.replace("python.exe", "pythonw.exe")
-    if not pyw.lower().endswith("pythonw.exe"):
-        pyw = sys.executable
-    creationflags = (
-        getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
-        | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
-    )
-    subprocess.Popen(
-        [pyw, "-m", "src.floating_dock"],
-        cwd=str(BASE_DIR),
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        creationflags=creationflags,
-    )
-    return {"ok": True, "action": "launched", "message": "已重新拉起屏幕右侧悬浮条"}
+        u32.EnumWindows(WNDENUMPROC(_cb), 0)
+        if found_hwnds:
+            hwnd = found_hwnds[0]
+            u32.ShowWindow(hwnd, 8)
+            u32.SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010)
+            return {"ok": True, "action": "focused", "message": "已将右侧悬浮条置顶显示"}
+
+        pyw = sys.executable.replace("python.exe", "pythonw.exe")
+        if not pyw.lower().endswith("pythonw.exe"):
+            pyw = sys.executable
+        creationflags = (
+            getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
+            | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+        )
+        subprocess.Popen(
+            [pyw, "-m", "src.floating_dock"],
+            cwd=str(BASE_DIR),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=creationflags,
+        )
+        return {"ok": True, "action": "launched", "message": "已重新拉起屏幕右侧悬浮条"}
+
+    if IS_MACOS:
+        try:
+            chk = subprocess.run(
+                ["pgrep", "-f", r"src\.mac_menubar"],
+                capture_output=True,
+                timeout=2,
+            )
+            if chk.returncode == 0:
+                return {"ok": True, "action": "running", "message": "顶部菜单栏状态图标已在运行（屏幕右上角）"}
+        except Exception:
+            pass
+
+        if importlib.util.find_spec("rumps") is None:
+            return {
+                "ok": False,
+                "error": "尚未安装 rumps 组件（可运行 pip3 install rumps），网页总控台可正常使用",
+            }
+        subprocess.Popen(
+            [sys.executable, "-m", "src.mac_menubar"],
+            cwd=str(BASE_DIR),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        return {"ok": True, "action": "launched", "message": "已在屏幕右上角启动顶部菜单栏状态图标"}
+
+    return {"ok": False, "error": "当前操作系统暂不支持桌面悬浮组件"}
 
 
 def make_handler(engine: GuardEngine):
@@ -109,6 +161,12 @@ def make_handler(engine: GuardEngine):
         def _build_full_status(self) -> dict:
             snap = engine.get_snapshot()
             snap["app_name"] = APP_NAME
+            snap["platform"] = PLATFORM_NAME
+            snap["capabilities"] = {
+                "taskbar_grouping": IS_WINDOWS,
+                "floating_dock": IS_WINDOWS,
+                "macos_menubar": IS_MACOS,
+            }
             snap["using_example_config"] = USING_EXAMPLE_CONFIG
             snap["accounts"] = window_manager.get_accounts_status()
             snap["health_checks"] = window_manager.run_health_check()
@@ -216,23 +274,24 @@ def main() -> None:
     engine = GuardEngine()
     engine.start()
 
-    try:
-        taskbar_helper.ensure_account_icons()
-        window_manager.sync_taskbar_groups()
-    except Exception as exc:
-        append_log(f"初始化任务栏分组失败：{exc}")
-
     stop_taskbar = threading.Event()
 
-    def _taskbar_loop() -> None:
-        while not stop_taskbar.is_set():
-            try:
-                window_manager.sync_taskbar_groups()
-            except Exception:
-                pass
-            stop_taskbar.wait(3.0)
+    if IS_WINDOWS:
+        try:
+            taskbar_helper.ensure_account_icons()
+            window_manager.sync_taskbar_groups()
+        except Exception as exc:
+            append_log(f"初始化任务栏分组失败：{exc}")
 
-    threading.Thread(target=_taskbar_loop, name="TaskbarLoop", daemon=True).start()
+        def _taskbar_loop() -> None:
+            while not stop_taskbar.is_set():
+                try:
+                    window_manager.sync_taskbar_groups()
+                except Exception:
+                    pass
+                stop_taskbar.wait(3.0)
+
+        threading.Thread(target=_taskbar_loop, name="TaskbarLoop", daemon=True).start()
 
     append_log(f"{APP_NAME} 总控面板服务已启动：http://{PANEL_HOST}:{PANEL_PORT}")
     srv = http.server.ThreadingHTTPServer((PANEL_HOST, PANEL_PORT), make_handler(engine))

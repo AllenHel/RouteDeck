@@ -5,7 +5,13 @@ from datetime import datetime
 import json
 import os
 from pathlib import Path
+import shutil
+import sys
 import threading
+
+IS_WINDOWS = sys.platform == "win32"
+IS_MACOS = sys.platform == "darwin"
+PLATFORM_NAME = "windows" if IS_WINDOWS else ("macos" if IS_MACOS else sys.platform)
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 RUNTIME_DIR = BASE_DIR / "runtime"
@@ -22,55 +28,98 @@ LOG_FILE = LOGS_DIR / "guard.log"
 def _expand_path(raw: str) -> Path | None:
     if not raw:
         return None
-    return Path(os.path.expandvars(str(raw)))
+    return Path(os.path.expanduser(os.path.expandvars(str(raw))))
 
 
-def _detect_mihomo_exe(configured: str = "") -> Path:
+def _candidate_paths(items: list[str]) -> list[Path]:
+    return [Path(os.path.expanduser(os.path.expandvars(x))) for x in items]
+
+
+def _detect_mihomo_exe(configured: str = "", platform_name: str = PLATFORM_NAME) -> Path:
     p = _expand_path(configured)
     if p and p.exists():
         return p
-    candidates = [
-        Path(r"C:\Program Files\Clash Verge\verge-mihomo.exe"),
-        Path(r"C:\Program Files\Clash Verge\clash-verge-mihomo.exe"),
-        Path(os.path.expandvars(r"%LOCALAPPDATA%\Programs\Clash Verge\verge-mihomo.exe")),
-        Path(os.path.expandvars(r"%LOCALAPPDATA%\Programs\mihomo\mihomo.exe")),
-    ]
+    if platform_name == "macos":
+        candidates = _candidate_paths([
+            "/Applications/Clash Verge.app/Contents/MacOS/verge-mihomo",
+            "/Applications/Clash Verge.app/Contents/MacOS/clash-verge-mihomo",
+            "/Applications/Clash Verge.app/Contents/MacOS/mihomo",
+            "/Applications/Clash Party.app/Contents/Resources/sidecar/mihomo",
+            "/Applications/Mihomo Party.app/Contents/Resources/sidecar/mihomo",
+            "/Applications/ClashX Meta.app/Contents/Resources/mihomo",
+            "~/Applications/Clash Verge.app/Contents/MacOS/verge-mihomo",
+            "/opt/homebrew/bin/mihomo",
+            "/usr/local/bin/mihomo",
+        ])
+        if platform_name == PLATFORM_NAME:
+            for bin_name in ("mihomo", "verge-mihomo"):
+                found = shutil.which(bin_name)
+                if found:
+                    candidates.append(Path(found))
+    else:
+        candidates = [
+            Path(r"C:\Program Files\Clash Verge\verge-mihomo.exe"),
+            Path(r"C:\Program Files\Clash Verge\clash-verge-mihomo.exe"),
+            Path(os.path.expandvars(r"%LOCALAPPDATA%\Programs\Clash Verge\verge-mihomo.exe")),
+            Path(os.path.expandvars(r"%LOCALAPPDATA%\Programs\mihomo\mihomo.exe")),
+        ]
     for c in candidates:
         if c.exists():
             return c
     return p or candidates[0]
 
 
-def _detect_chrome_exe(configured: str = "") -> Path:
+def _detect_chrome_exe(configured: str = "", platform_name: str = PLATFORM_NAME) -> Path:
     p = _expand_path(configured)
     if p and p.exists():
         return p
-    candidates = [
-        Path(r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
-        Path(r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe"),
-        Path(os.path.expandvars(r"%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe")),
-    ]
+    if platform_name == "macos":
+        candidates = _candidate_paths([
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            "~/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        ])
+    else:
+        candidates = [
+            Path(r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
+            Path(r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe"),
+            Path(os.path.expandvars(r"%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe")),
+        ]
     for c in candidates:
         if c.exists():
             return c
     return p or candidates[0]
 
 
-def _detect_clash_verge_dir(configured: str = "") -> Path:
+def _detect_clash_verge_dir(configured: str = "", platform_name: str = PLATFORM_NAME) -> Path:
     p = _expand_path(configured)
     if p and p.exists():
         return p
+    if platform_name == "macos":
+        candidates = _candidate_paths([
+            "~/Library/Application Support/io.github.clash-verge-rev.clash-verge-rev",
+            "~/Library/Application Support/clash-verge",
+            "~/.config/clash-verge",
+            "~/.config/mihomo-party",
+            "~/.config/clash",
+        ])
+        for c in candidates:
+            if c.exists():
+                return c
+        return p or candidates[0]
     default_dir = Path(
         os.path.expandvars(r"%APPDATA%\io.github.clash-verge-rev.clash-verge-rev")
     )
     return p or default_dir
 
 
-def _detect_chrome_user_data(configured: str = "") -> Path:
+def _detect_chrome_user_data(configured: str = "", platform_name: str = PLATFORM_NAME) -> Path:
     p = _expand_path(configured)
     if p and p.exists():
         return p
-    default_dir = Path(os.path.expandvars(r"%LOCALAPPDATA%\Google\Chrome\User Data"))
+    if platform_name == "macos":
+        default_dir = Path(os.path.expanduser("~/Library/Application Support/Google/Chrome"))
+    else:
+        default_dir = Path(os.path.expandvars(r"%LOCALAPPDATA%\Google\Chrome\User Data"))
     return p or default_dir
 
 
@@ -125,7 +174,7 @@ ACCOUNTS: list[dict] = []
 for raw_acc in _RAW_CFG.get("accounts") or []:
     acc = dict(raw_acc)
     if acc.get("user_data_dir"):
-        acc["user_data_dir"] = os.path.expandvars(str(acc["user_data_dir"]))
+        acc["user_data_dir"] = os.path.expanduser(os.path.expandvars(str(acc["user_data_dir"])))
     if acc.get("kind") == "chrome" and not acc.get("launch_args"):
         args: list[str] = []
         if acc.get("user_data_dir"):

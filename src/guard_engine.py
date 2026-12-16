@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import socket
 import subprocess
+import sys
 import threading
 import time
 from typing import Callable, Optional
@@ -84,19 +85,24 @@ def default_respawn_mihomo(ch_id: str, last_node: Optional[str] = None) -> bool:
     if not MIHOMO_EXE.exists() or not cfg_path.exists():
         append_log(f"{ch['label']}拉起失败：缺少引擎或配置文件")
         return False
-    creationflags = (
-        getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
-        | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
-        | getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
-    )
+    popen_kwargs: dict = {
+        "cwd": str(runtime_dir),
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+    }
+    if sys.platform == "win32":
+        popen_kwargs["creationflags"] = (
+            getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
+            | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+            | getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+        )
+    else:
+        popen_kwargs["start_new_session"] = True
     try:
         subprocess.Popen(
             [str(MIHOMO_EXE), "-d", str(runtime_dir), "-f", str(cfg_path)],
-            cwd=str(runtime_dir),
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            creationflags=creationflags,
+            **popen_kwargs,
         )
     except Exception as exc:
         append_log(f"{ch['label']}进程启动失败：{exc}")
