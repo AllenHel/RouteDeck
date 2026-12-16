@@ -1,0 +1,141 @@
+{
+  "app_name": "ary-ProxyMax",
+  "panel": {
+    "host": "127.0.0.1",
+    "port": 7788,
+    "check_interval_sec": 30,
+    "max_fails_before_rescue": 3,
+    "delay_test_url": "http://www.gstatic.com/generate_204"
+  },
+  "paths": {
+    "mihomo_exe": "",
+    "chrome_exe": "",
+    "clash_verge_dir": "",
+    "default_chrome_user_data": ""
+  },
+  "channels": [
+    {
+      "id": "daily",
+      "label": "日常通用通道",
+      "region": "默认通用",
+      "port": 7892,
+      "managed": false
+    },
+    {
+      "id": "jp",
+      "label": "日本家宽",
+      "region": "日本",
+      "port": 7893,
+      "ctrl_port": 9093,
+      "group": "JP",
+      "managed": true,
+      "config_path": "runtime/jp/config.yaml",
+      "default_locked_ip": "",
+      "default_lock_mode": "jp_residential",
+      "trusted_country": "JP",
+      "trusted_isp_keywords": [
+        "biglobe", "sony", "nuro", "ntt", "softbank", "kddi", "au one",
+        "ocn", "so-net", "nifty", "asahi net", "iij", "jcom", "bbtec",
+        "plala", "dti", "vectant", "arteria", "optage", "eo"
+      ],
+      "blocked_isp_keywords": [
+        "amazon", "aws", "google cloud", "digitalocean", "vultr", "linode",
+        "akamai", "cloudflare", "oracle", "microsoft", "azure", "alibaba",
+        "aliyun", "tencent", "ovh", "hetzner", "choopa", "hosting",
+        "datacenter", "sakura", "interserver", "honest", "m247", "zenlayer"
+      ]
+    },
+    {
+      "id": "us",
+      "label": "美国家宽",
+      "region": "美国",
+      "port": 7894,
+      "ctrl_port": 9094,
+      "group": "US",
+      "managed": true,
+      "config_path": "runtime/us/config.yaml",
+      "default_locked_ip": "",
+      "default_lock_mode": "strict_ip"
+    }
+  ],
+  "accounts": [
+    {
+      "id": "acc_jp_main",
+      "name": "日本主力账号",
+      "subtitle": "独立数据目录示例",
+      "region": "日本",
+      "badge": "主力号",
+      "badge_type": "info",
+      "badge_color": "#0369a1",
+      "flag": "🇯🇵",
+      "channel": "jp",
+      "port": 7893,
+      "kind": "chrome",
+      "user_data_dir": "%USERPROFILE%\\ChromeProfiles\\JP",
+      "profile_dir": null,
+      "title_keywords": ["jp_main"],
+      "taskbar_color": "#0284c7",
+      "taskbar_border": "#7dd3fc",
+      "taskbar_num": "JP1",
+      "taskbar_sub": "JP"
+    },
+    {
+      "id": "acc_us_main",
+      "name": "美国常用账号",
+      "subtitle": "Default 档案示例",
+      "region": "美国",
+      "badge": "稳定大号",
+      "badge_type": "ok",
+      "badge_color": "#15803d",
+      "flag": "🇺🇸",
+      "channel": "us",
+      "port": 7894,
+      "kind": "chrome",
+      "user_data_dir": null,
+      "profile_dir": "Default",
+      "title_keywords": [],
+      "taskbar_color": "#16a34a",
+      "taskbar_border": "#86efac",
+      "taskbar_num": "US1",
+      "taskbar_sub": "US"
+    },
+    {
+      "id": "acc_us_sub",
+      "name": "美国观察账号",
+      "subtitle": "Profile 1 档案示例",
+      "region": "美国（观察期）",
+      "badge": "重点保护",
+      "badge_type": "warn",
+      "badge_color": "#c2410c",
+      "flag": "⚠️",
+      "channel": "us",
+      "port": 7894,
+      "kind": "chrome",
+      "user_data_dir": null,
+      "profile_dir": "Profile 1",
+      "title_keywords": ["us_sub"],
+      "taskbar_color": "#ea580c",
+      "taskbar_border": "#fdba74",
+      "taskbar_num": "US2",
+      "taskbar_sub": "US"
+    }
+  ],
+  "subscription_sync": {
+    "profile_keyword": "",
+    "channel_rules": {
+      "jp": {
+        "include_all": ["日本"],
+        "include_any": ["家宽", "住宅", "ISP", "樱花"],
+        "exclude_any": ["不可直连", "倍率", "过期"]
+      },
+      "us": {
+        "include_all": ["美国", "家宽"],
+        "include_any": [],
+        "exclude_any": ["interserver", "honest", "机房", "不可直连"]
+      }
+    }
+  },
+  "health_checks": {
+    "legacy_profile_warnings": []
+  }
+}

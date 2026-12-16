@@ -1,0 +1,250 @@
+# -*- coding: utf-8 -*-
+"""ary-ProxyMax 一体化总控面板与 API 服务（仅监听本机回环地址）。"""
+
+import ctypes
+from ctypes import wintypes
+import http.server
+import json
+import subprocess
+import sys
+import threading
+import urllib.parse
+
+from . import clash_client, taskbar_helper, window_manager
+from .config import (
+    APP_NAME,
+    BASE_DIR,
+    CHANNELS,
+    PANEL_HOST,
+    PANEL_PORT,
+    STATIC_DIR,
+    USING_EXAMPLE_CONFIG,
+    append_log,
+)
+from .guard_engine import GuardEngine
+
+_MUTEX_HANDLE = None
+
+
+def _acquire_single_instance_mutex(name: str = "Global\\AryProxyMaxServer") -> bool:
+    global _MUTEX_HANDLE
+    try:
+        handle = ctypes.windll.kernel32.CreateMutexW(None, False, name)
+        last_err = ctypes.windll.kernel32.GetLastError()
+        _MUTEX_HANDLE = handle
+        return last_err != 183
+    except Exception:
+        return True
+
+
+def _show_or_launch_dock() -> dict:
+    """若悬浮条已在运行则强制置顶提示；否则脱离父进程拉起。"""
+    u32 = ctypes.windll.user32
+    WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    found_hwnds: list[int] = []
+
+    def _cb(hwnd, _):
+        length = u32.GetWindowTextLengthW(hwnd)
+        if length > 0:
+            buf = ctypes.create_unicode_buffer(length + 1)
+            u32.GetWindowTextW(hwnd, buf, length + 1)
+            if buf.value == "代理总控悬浮条":
+                found_hwnds.append(int(hwnd))
+        return True
+
+    u32.EnumWindows(WNDENUMPROC(_cb), 0)
+    if found_hwnds:
+        hwnd = found_hwnds[0]
+        u32.ShowWindow(hwnd, 8)
+        u32.SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010)
+        return {"ok": True, "action": "focused", "message": "已将右侧悬浮条置顶显示"}
+
+    pyw = sys.executable.replace("python.exe", "pythonw.exe")
+    if not pyw.lower().endswith("pythonw.exe"):
+        pyw = sys.executable
+    creationflags = (
+        getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
+        | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+    )
+    subprocess.Popen(
+        [pyw, "-m", "src.floating_dock"],
+        cwd=str(BASE_DIR),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        creationflags=creationflags,
+    )
+    return {"ok": True, "action": "launched", "message": "已重新拉起屏幕右侧悬浮条"}
+
+
+def make_handler(engine: GuardEngine):
+    class ControlHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):
+            pass
+
+        def _send_json(self, obj: dict, code: int = 200) -> None:
+            body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _send_html(self, html_text: str) -> None:
+            body = html_text.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _read_body(self) -> dict:
+            length = int(self.headers.get("Content-Length", 0))
+            if not length:
+                return {}
+            return json.loads(self.rfile.read(length).decode("utf-8"))
+
+        def _build_full_status(self) -> dict:
+            snap = engine.get_snapshot()
+            snap["app_name"] = APP_NAME
+            snap["using_example_config"] = USING_EXAMPLE_CONFIG
+            snap["accounts"] = window_manager.get_accounts_status()
+            snap["health_checks"] = window_manager.run_health_check()
+            return snap
+
+        def do_GET(self):
+            path = urllib.parse.urlparse(self.path).path
+            try:
+                if path in ("/", "/index.html"):
+                    index_file = STATIC_DIR / "index.html"
+                    self._send_html(index_file.read_text(encoding="utf-8"))
+                elif path == "/api/health":
+                    self._send_json({"ok": True, "service": APP_NAME})
+                elif path == "/api/status":
+                    self._send_json(self._build_full_status())
+                elif path == "/api/active-window":
+                    self._send_json(window_manager.get_foreground_account())
+                elif path.startswith("/api/channel/") and path.endswith("/nodes"):
+                    ch_id = path.split("/")[3]
+                    if ch_id not in CHANNELS or not CHANNELS[ch_id].get("managed"):
+                        return self._send_json({"error": "未知或不可控通道"}, 404)
+                    ch = CHANNELS[ch_id]
+                    info = clash_client.get_group_info(ch["ctrl_port"], ch["group"])
+                    self._send_json({"ok": True, **info})
+                else:
+                    self._send_json({"error": "接口不存在"}, 404)
+            except Exception as exc:
+                self._send_json({"ok": False, "error": str(exc)}, 500)
+
+        def do_POST(self):
+            path = urllib.parse.urlparse(self.path).path
+            try:
+                if path == "/api/check-now":
+                    engine.run_once()
+                    self._send_json({"ok": True, **self._build_full_status()})
+                elif path == "/api/sync-subscription":
+                    res = clash_client.sync_from_clash_verge()
+                    if res.get("ok"):
+                        engine.run_once()
+                    self._send_json(res, 200 if res.get("ok") else 400)
+                elif path.startswith("/api/channel/") and path.endswith("/delay"):
+                    ch_id = path.split("/")[3]
+                    if ch_id not in CHANNELS or not CHANNELS[ch_id].get("managed"):
+                        return self._send_json({"error": "未知通道"}, 404)
+                    ch = CHANNELS[ch_id]
+                    delays = clash_client.test_all_delays(ch["ctrl_port"], ch["group"])
+                    self._send_json({"ok": True, "delays": delays})
+                elif path.startswith("/api/channel/") and path.endswith("/switch"):
+                    ch_id = path.split("/")[3]
+                    if ch_id not in CHANNELS or not CHANNELS[ch_id].get("managed"):
+                        return self._send_json({"error": "未知通道"}, 404)
+                    body = self._read_body()
+                    node_name = body.get("name")
+                    lock_new = bool(body.get("lock_ip", False))
+                    if not node_name:
+                        return self._send_json({"error": "缺少节点名称"}, 400)
+                    res = engine.manual_switch(ch_id, node_name, lock_new_ip=lock_new)
+                    self._send_json(res)
+                elif path.startswith("/api/channel/") and path.endswith("/lock-ip"):
+                    ch_id = path.split("/")[3]
+                    if ch_id not in CHANNELS or not CHANNELS[ch_id].get("managed"):
+                        return self._send_json({"error": "未知通道"}, 404)
+                    res = engine.lock_current_ip(ch_id)
+                    self._send_json(res, 200 if res.get("ok") else 400)
+                elif path.startswith("/api/channel/") and path.endswith("/lock-mode"):
+                    ch_id = path.split("/")[3]
+                    if ch_id not in CHANNELS or not CHANNELS[ch_id].get("managed"):
+                        return self._send_json({"error": "未知通道"}, 404)
+                    body = self._read_body()
+                    mode = body.get("mode") or ""
+                    res = engine.set_lock_mode(ch_id, mode)
+                    self._send_json(res, 200 if res.get("ok") else 400)
+                elif path.startswith("/api/window/") and path.endswith("/open"):
+                    acc_id = path.split("/")[3]
+                    snap = engine.get_snapshot()
+                    res = window_manager.launch_or_focus(acc_id, snap.get("channels"))
+                    self._send_json(res, 200 if res.get("ok") else 400)
+                elif path == "/api/windows/separate":
+                    res = window_manager.separate_account_windows()
+                    self._send_json(res, 200 if res.get("ok") else 400)
+                elif path == "/api/windows/sync-taskbar":
+                    res = window_manager.sync_taskbar_groups(force=True)
+                    self._send_json(res, 200 if res.get("ok") else 500)
+                elif path.startswith("/api/account/") and path.endswith("/note"):
+                    acc_id = path.split("/")[3]
+                    body = self._read_body()
+                    res = engine.set_account_note(acc_id, str(body.get("note") or ""))
+                    self._send_json(res, 200 if res.get("ok") else 400)
+                elif path == "/api/dock/show":
+                    res = _show_or_launch_dock()
+                    self._send_json(res, 200 if res.get("ok") else 500)
+                else:
+                    self._send_json({"error": "接口不存在"}, 404)
+            except Exception as exc:
+                self._send_json({"ok": False, "error": str(exc)}, 500)
+
+    return ControlHandler
+
+
+def main() -> None:
+    if not _acquire_single_instance_mutex():
+        print("总控服务已在运行，跳过重复启动。")
+        sys.exit(0)
+
+    engine = GuardEngine()
+    engine.start()
+
+    try:
+        taskbar_helper.ensure_account_icons()
+        window_manager.sync_taskbar_groups()
+    except Exception as exc:
+        append_log(f"初始化任务栏分组失败：{exc}")
+
+    stop_taskbar = threading.Event()
+
+    def _taskbar_loop() -> None:
+        while not stop_taskbar.is_set():
+            try:
+                window_manager.sync_taskbar_groups()
+            except Exception:
+                pass
+            stop_taskbar.wait(3.0)
+
+    threading.Thread(target=_taskbar_loop, name="TaskbarLoop", daemon=True).start()
+
+    append_log(f"{APP_NAME} 总控面板服务已启动：http://{PANEL_HOST}:{PANEL_PORT}")
+    srv = http.server.ThreadingHTTPServer((PANEL_HOST, PANEL_PORT), make_handler(engine))
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        stop_taskbar.set()
+        engine.stop()
+        srv.server_close()
+
+
+if __name__ == "__main__":
+    main()

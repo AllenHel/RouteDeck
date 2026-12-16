@@ -1,0 +1,718 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ary-ProxyMax · 账号与家宽代理总控台</title>
+<style>
+  :root {
+    --bg: #0b101b;
+    --card: #121a2b;
+    --card-2: #182238;
+    --border: rgba(148, 163, 184, 0.16);
+    --text: #e2e8f0;
+    --muted: #94a3b8;
+    --ok: #22c55e;
+    --ok-bg: rgba(34, 197, 94, 0.14);
+    --warn: #f59e0b;
+    --warn-bg: rgba(245, 158, 11, 0.16);
+    --alert: #ef4444;
+    --alert-bg: rgba(239, 68, 68, 0.16);
+    --blue: #38bdf8;
+    --blue-bg: rgba(56, 189, 248, 0.15);
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: "Microsoft YaHei UI", "PingFang SC", system-ui, -apple-system, sans-serif;
+    background: radial-gradient(circle at 15% 10%, #16223b 0%, var(--bg) 55%);
+    color: var(--text);
+    line-height: 1.5;
+    min-height: 100vh;
+  }
+  .wrap { max-width: 1280px; margin: 0 auto; padding: 20px 24px 48px; }
+
+  /* 顶栏 */
+  .topbar {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+    gap: 14px; padding: 16px 20px; border-radius: 16px;
+    background: rgba(18, 26, 43, 0.9); border: 1px solid var(--border);
+    backdrop-filter: blur(12px); margin-bottom: 18px;
+  }
+  .brand { display: flex; align-items: center; gap: 14px; }
+  .brand h1 { margin: 0; font-size: 20px; font-weight: 700; letter-spacing: 0.3px; }
+  .pill {
+    display: inline-flex; align-items: center; gap: 7px;
+    padding: 5px 12px; border-radius: 999px; font-size: 13px; font-weight: 600;
+  }
+  .dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
+  .pill.ok { background: var(--ok-bg); color: #86efac; }
+  .pill.ok .dot { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
+  .pill.warning { background: var(--warn-bg); color: #fcd34d; }
+  .pill.warning .dot { background: var(--warn); box-shadow: 0 0 8px var(--warn); }
+  .pill.alert { background: var(--alert-bg); color: #fca5a5; }
+  .pill.alert .dot { background: var(--alert); box-shadow: 0 0 10px var(--alert); }
+
+  .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+  .sub-meta { font-size: 12px; color: var(--muted); margin-right: 4px; }
+  button {
+    cursor: pointer; border: 1px solid var(--border); background: var(--card-2);
+    color: var(--text); border-radius: 10px; padding: 8px 14px; font-size: 13px;
+    font-weight: 600; transition: all 0.16s ease;
+  }
+  button:hover:not(:disabled) { border-color: rgba(56, 189, 248, 0.55); transform: translateY(-1px); }
+  button:disabled { opacity: 0.55; cursor: not-allowed; }
+  button.primary { background: linear-gradient(135deg, #0284c7, #2563eb); border-color: transparent; color: #fff; }
+  button.warn-btn { background: rgba(245, 158, 11, 0.18); border-color: rgba(245, 158, 11, 0.4); color: #fcd34d; }
+
+  /* 告警横幅 */
+  .banners { display: flex; flex-direction: column; gap: 10px; margin-bottom: 18px; }
+  .banner {
+    padding: 12px 16px; border-radius: 12px; font-size: 14px; font-weight: 500;
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  }
+  .banner.alert { background: var(--alert-bg); border: 1px solid rgba(239, 68, 68, 0.45); color: #fecaca; }
+  .banner.warning { background: var(--warn-bg); border: 1px solid rgba(245, 158, 11, 0.4); color: #fde68a; }
+
+  .section-title {
+    font-size: 15px; font-weight: 700; color: #cbd5e1; margin: 18px 0 12px;
+    display: flex; align-items: center; justify-content: space-between;
+  }
+
+  /* 账号卡片网格 */
+  .accounts-grid {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(275px, 1fr)); gap: 14px;
+  }
+  .card {
+    background: var(--card); border: 1px solid var(--border); border-radius: 14px;
+    padding: 16px; display: flex; flex-direction: column; gap: 10px;
+  }
+  .acc-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+  .acc-name { font-size: 16px; font-weight: 700; }
+  .acc-sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+  .badge {
+    font-size: 11px; font-weight: 600; padding: 3px 8px; border-radius: 6px; white-space: nowrap;
+  }
+  .badge.info { background: var(--blue-bg); color: #7dd3fc; }
+  .badge.ok { background: var(--ok-bg); color: #86efac; }
+  .badge.warn { background: var(--warn-bg); color: #fcd34d; }
+  .kv { font-size: 13px; color: #cbd5e1; display: flex; flex-direction: column; gap: 4px; }
+  .kv-row { display: flex; justify-content: space-between; gap: 8px; }
+  .kv-row span:first-child { color: var(--muted); }
+  .mono { font-family: Consolas, "Cascadia Mono", monospace; }
+  .acc-foot { margin-top: auto; padding-top: 6px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .status-txt { font-size: 12px; font-weight: 600; }
+  .status-txt.on { color: #86efac; }
+  .status-txt.off { color: var(--muted); }
+
+  /* 双通道控制 */
+  .channels-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(460px, 1fr)); gap: 16px; }
+  .ch-header { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .ch-title { font-size: 17px; font-weight: 700; }
+  .ip-box {
+    background: var(--card-2); border: 1px solid var(--border); border-radius: 10px;
+    padding: 12px; display: grid; grid-template-columns: 1fr 1fr; gap: 10px; font-size: 13px;
+  }
+  .ip-box .lbl { font-size: 11px; color: var(--muted); margin-bottom: 2px; }
+  .ip-box .val { font-weight: 700; font-size: 14px; }
+  .ch-tools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+
+  .node-list {
+    max-height: 280px; overflow-y: auto; border: 1px solid var(--border);
+    border-radius: 10px; background: rgba(11, 16, 27, 0.55);
+  }
+  .node-item {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 9px 12px; border-bottom: 1px solid rgba(148, 163, 184, 0.08);
+    font-size: 13px; cursor: pointer; transition: background 0.12s;
+  }
+  .node-item:last-child { border-bottom: none; }
+  .node-item:hover { background: rgba(56, 189, 248, 0.08); }
+  .node-item.active { background: rgba(34, 197, 94, 0.14); }
+  .node-name { display: flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tag-cur { font-size: 11px; background: var(--ok-bg); color: #86efac; padding: 1px 6px; border-radius: 5px; }
+  .delay { font-size: 12px; font-weight: 600; white-space: nowrap; }
+  .delay.fast { color: #86efac; }
+  .delay.mid { color: #fcd34d; }
+  .delay.bad { color: #fca5a5; }
+  .delay.none { color: var(--muted); }
+
+  /* 底部体检与日志 */
+  .bottom-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  @media (max-width: 900px) { .bottom-grid, .channels-grid { grid-template-columns: 1fr; } }
+  .check-item {
+    display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px;
+    border-radius: 10px; background: var(--card-2); border: 1px solid var(--border); font-size: 13px;
+  }
+  .check-item .t { font-weight: 700; margin-bottom: 2px; }
+  .check-item .d { color: var(--muted); font-size: 12px; }
+  .log-list {
+    max-height: 230px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; font-size: 12px;
+  }
+  .log-row {
+    padding: 7px 10px; border-radius: 8px; background: rgba(15, 23, 42, 0.75);
+    border-left: 3px solid var(--blue); display: flex; gap: 8px;
+  }
+  .log-row.alert { border-left-color: var(--alert); background: rgba(239, 68, 68, 0.1); }
+  .log-row.warning { border-left-color: var(--warn); background: rgba(245, 158, 11, 0.08); }
+  .log-time { color: var(--muted); white-space: nowrap; }
+  .log-count { margin-left: auto; padding: 1px 6px; border-radius: 999px; font-size: 11px; background: rgba(148, 163, 184, 0.18); color: #cbd5e1; white-space: nowrap; }
+  .note-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 7px 10px; border-radius: 8px; background: rgba(15, 23, 42, 0.6);
+    border: 1px dashed rgba(148, 163, 184, 0.2); font-size: 12px;
+  }
+  .note-text { color: #e2e8f0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .note-empty { color: var(--muted); }
+  .mini-btn { padding: 3px 9px; font-size: 11px; border-radius: 6px; white-space: nowrap; }
+  .hist-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+  .hist-tabs { display: flex; gap: 6px; }
+  .hist-tab { padding: 4px 10px; font-size: 12px; border-radius: 999px; }
+  .hist-tab.active { background: var(--blue-bg); border-color: rgba(56, 189, 248, 0.5); color: #7dd3fc; }
+  .hist-wrap { max-height: 280px; overflow-y: auto; border: 1px solid var(--border); border-radius: 10px; }
+  .hist-table { width: 100%; border-collapse: collapse; font-size: 12px; text-align: left; }
+  .hist-table th { position: sticky; top: 0; background: #162035; color: var(--muted); font-weight: 600; padding: 9px 12px; border-bottom: 1px solid var(--border); }
+  .hist-table td { padding: 8px 12px; border-bottom: 1px solid rgba(148, 163, 184, 0.08); }
+  .hist-table tr:last-child td { border-bottom: none; }
+  .modal input[type="text"] {
+    width: 100%; padding: 9px 12px; border-radius: 8px; border: 1px solid var(--border);
+    background: var(--bg); color: var(--text); font-size: 13px; margin-bottom: 14px; outline: none;
+  }
+  .modal input[type="text"]:focus { border-color: var(--blue); }
+
+  /* 切换弹窗 */
+  .modal-mask {
+    position: fixed; inset: 0; background: rgba(2, 6, 23, 0.72); display: none;
+    align-items: center; justify-content: center; z-index: 999; padding: 16px;
+  }
+  .modal-mask.show { display: flex; }
+  .modal {
+    width: 100%; max-width: 440px; background: var(--card); border: 1px solid var(--border);
+    border-radius: 16px; padding: 20px; box-shadow: 0 24px 60px rgba(0,0,0,0.6);
+  }
+  .modal h3 { margin: 0 0 8px; font-size: 17px; }
+  .modal p { margin: 0 0 14px; font-size: 13px; color: #cbd5e1; }
+  .modal label { display: flex; align-items: center; gap: 8px; font-size: 13px; margin-bottom: 16px; cursor: pointer; }
+  .modal-actions { display: flex; justify-content: flex-end; gap: 10px; }
+
+  .toast {
+    position: fixed; right: 24px; bottom: 24px; padding: 11px 16px; border-radius: 10px;
+    background: #1e293b; border: 1px solid rgba(56, 189, 248, 0.4); color: #f8fafc;
+    font-size: 13px; font-weight: 600; opacity: 0; pointer-events: none; transition: opacity 0.2s; z-index: 1000;
+  }
+  .toast.show { opacity: 1; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="topbar">
+    <div class="brand">
+      <h1>ary-ProxyMax 总控台</h1>
+      <span id="overall-pill" class="pill ok"><span class="dot"></span><span id="overall-text">检查中...</span></span>
+    </div>
+    <div class="actions">
+      <span class="sub-meta" id="daily-meta">日常通道：检测中</span>
+      <span class="sub-meta" id="checked-meta">最近巡检：--</span>
+      <button id="btn-check" onclick="checkNow()">立即巡检</button>
+      <button onclick="separateWindows()">一键分开窗口</button>
+      <button onclick="showDock()">唤醒悬浮条</button>
+      <button id="btn-sync" class="primary" onclick="syncSubscription()">同步最新订阅节点</button>
+    </div>
+  </div>
+
+  <div id="banners" class="banners"></div>
+
+  <div class="section-title">
+    <span>核心账号与客户端窗口（点击即可打开或一键切到屏幕最前）</span>
+  </div>
+  <div id="accounts-grid" class="accounts-grid"></div>
+
+  <div class="section-title">
+    <span>家宽代理通道精细控制（严锁出口 IP · 宁断不私自换 IP）</span>
+  </div>
+  <div id="channels-grid" class="channels-grid"></div>
+
+  <div class="section-title">
+    <span>系统防呆体检 &amp; 最近巡检动态</span>
+  </div>
+  <div class="bottom-grid">
+    <div class="card">
+      <div style="font-weight:700;font-size:14px;">安全防呆体检</div>
+      <div id="health-list" style="display:flex;flex-direction:column;gap:8px;"></div>
+    </div>
+    <div class="card">
+      <div style="font-weight:700;font-size:14px;">最近巡检与事件记录</div>
+      <div id="log-list" class="log-list"></div>
+    </div>
+  </div>
+
+  <div class="section-title">
+    <span>历史出口 IP 变更台账（自动留痕 · 随时回查）</span>
+  </div>
+  <div class="card">
+    <div class="hist-head">
+      <div class="hist-tabs" id="hist-tabs">
+        <button class="hist-tab active" data-filter="all" onclick="setHistFilter('all', this)">全部记录</button>
+      </div>
+      <span class="sub-meta" id="hist-count">共 0 条变更记录</span>
+    </div>
+    <div class="hist-wrap">
+      <table class="hist-table">
+        <thead>
+          <tr>
+            <th>变更时间</th>
+            <th>账号 / 通道</th>
+            <th>出口 IP</th>
+            <th>归属地与运营商</th>
+            <th>节点与说明</th>
+          </tr>
+        </thead>
+        <tbody id="hist-body"></tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
+<!-- 账号手动备注弹窗 -->
+<div id="note-modal" class="modal-mask">
+  <div class="modal">
+    <h3 id="note-modal-title">填写账号风控 / 备忘</h3>
+    <p style="color:var(--muted);">可记录风控期进度、计划改区时间或注意要点（留空保存即清空）。</p>
+    <input type="text" id="note-input" maxlength="120" placeholder="例如：风控第 4 天 · 满 7 天后再尝试改美区">
+    <div class="modal-actions">
+      <button onclick="closeNoteModal()">取消</button>
+      <button class="primary" onclick="saveNote()">保存</button>
+    </div>
+  </div>
+</div>
+
+<!-- 手动切换节点确认框 -->
+<div id="switch-modal" class="modal-mask">
+  <div class="modal">
+    <h3>确认手动切换家宽节点</h3>
+    <p id="modal-desc"></p>
+    <label>
+      <input type="checkbox" id="modal-lock-ip">
+      <span>如果新节点换了出口 IP，顺便把新 IP 设为锁定基准（取消勾选则保留旧锁定，方便仅临时测试）</span>
+    </label>
+    <div class="modal-actions">
+      <button onclick="closeModal()">取消</button>
+      <button class="primary" id="modal-confirm-btn" onclick="confirmSwitch()">确认切换</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast" class="toast"></div>
+
+<script>
+let state = null;
+let delaysCache = {};
+let pendingSwitch = null;
+let pendingNoteAcc = null;
+let histFilter = "all";
+
+function esc(s) {
+  return String(s == null ? "" : s)
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+function showToast(msg) {
+  const el = document.getElementById("toast");
+  el.textContent = msg;
+  el.classList.add("show");
+  setTimeout(() => el.classList.remove("show"), 3200);
+}
+
+async function fetchJson(url, opts) {
+  const r = await fetch(url, opts);
+  const d = await r.json();
+  if (!r.ok && d.error) throw new Error(d.error);
+  return d;
+}
+
+function statusMeta(st) {
+  if (st === "ok") return { cls: "ok", text: "安全锁定正常" };
+  if (st === "warning") return { cls: "warning", text: "线路波动观察中" };
+  if (st === "ip_drift") return { cls: "alert", text: "出口 IP 漂移告警" };
+  if (st === "alert") return { cls: "alert", text: "通道异常已锁止" };
+  return { cls: "warning", text: "等待检测" };
+}
+
+function delayClass(ms) {
+  if (typeof ms !== "number" || ms <= 0) return "none";
+  if (ms < 350) return "fast";
+  if (ms < 750) return "mid";
+  return "bad";
+}
+
+function render() {
+  if (!state) return;
+  const pill = document.getElementById("overall-pill");
+  const ov = state.overall || "warning";
+  pill.className = "pill " + ov;
+  document.getElementById("overall-text").textContent =
+    ov === "ok" ? "全部家宽通道锁定正常" : (ov === "warning" ? "部分线路波动" : "发现重要告警，请核查");
+
+  const unmanaged = Object.values(state.channels || {}).filter(c => !c.managed);
+  document.getElementById("daily-meta").textContent = unmanaged.length
+    ? unmanaged.map(u => `${u.label}(${u.port})：${u.listening ? "在线正常" : "未检测到"}`).join(" | ")
+    : "通用通道：未配置";
+  document.getElementById("checked-meta").textContent =
+    `最近巡检：${state.last_checked_at || "--"}`;
+
+  // 告警与配置引导横幅
+  const banners = [];
+  if (state.using_example_config) {
+    banners.push({
+      level: "warning",
+      text: "当前正在使用示例模板配置。你可以手动复制 config.example.json 为 config.local.json，或让你的 AI Agent 读取 AGENT_SETUP.md 自动完成配置。",
+    });
+  }
+  (state.alerts || []).forEach(a => banners.push({ level: a.level, text: a.message }));
+  (state.health_checks || []).forEach(h => {
+    if (h.level === "alert") banners.push({ level: "alert", text: `${h.title}：${h.detail}` });
+  });
+  document.getElementById("banners").innerHTML = banners.map(b =>
+    `<div class="banner ${esc(b.level)}"><span>⚠️ ${esc(b.text)}</span></div>`
+  ).join("");
+
+  // 账号卡片
+  const accs = state.accounts || [];
+  const notesMap = state.account_notes || {};
+  document.getElementById("accounts-grid").innerHTML = accs.map(a => {
+    const ch = (state.channels || {})[a.channel] || {};
+    const info = ch.ip_info || {};
+    const loc = [info.city, info.country].filter(Boolean).join(" · ") || a.region;
+    const ipShow = ch.actual_ip || ch.locked_ip || "等待探测";
+    const lockOk = ch.ip_matched === true ? "🔒 已锁定" : (ch.ip_matched === false ? "⚠️ IP异常" : "待核对");
+    const btnText = a.kind === "app" ? (a.running ? "切到前台" : "未运行") : (a.running ? "切到最前" : "打开独立窗口");
+    const curNote = (notesMap[a.id] || "").trim();
+    const noteBlock = a.kind === "chrome" ? `
+      <div class="note-row">
+        <span class="${curNote ? "note-text" : "note-empty"}" title="${esc(curNote)}">${curNote ? "📝 " + esc(curNote) : "未填风控/备忘"}</span>
+        <button class="mini-btn" onclick="openNoteModal('${esc(a.id)}', '${esc(a.name)}')">${curNote ? "修改" : "填写"}</button>
+      </div>` : "";
+    return `
+      <div class="card">
+        <div class="acc-head">
+          <div>
+            <div class="acc-name">${esc(a.name)}</div>
+            <div class="acc-sub">${esc(a.subtitle)}</div>
+          </div>
+          <span class="badge ${esc(a.badge_type)}">${esc(a.badge)}</span>
+        </div>
+        <div class="kv">
+          <div class="kv-row"><span>绑定通道</span><span>${esc(ch.label || a.region)} (${esc(a.port)})</span></div>
+          <div class="kv-row"><span>出口 IP</span><span class="mono">${esc(ipShow)} · ${esc(lockOk)}</span></div>
+          <div class="kv-row"><span>归属地区</span><span>${esc(loc)}</span></div>
+        </div>
+        ${noteBlock}
+        <div class="acc-foot">
+          <span class="status-txt ${a.running ? "on" : "off"}">${a.running ? "● 窗口已打开" : "○ 当前未打开"}</span>
+          <button class="primary" onclick="openAccount('${esc(a.id)}')">${esc(btnText)}</button>
+        </div>
+      </div>
+    `;
+  }).join("");
+
+  // 动态受控通道卡片
+  const chIds = Object.keys(state.channels || {}).filter(cid => (state.channels[cid] || {}).managed);
+  document.getElementById("channels-grid").innerHTML = chIds.map(cid => {
+    const c = (state.channels || {})[cid] || {};
+    const st = statusMeta(c.status);
+    const info = c.ip_info || {};
+    const org = info.org || "--";
+    const loc = [info.city, info.region, info.country].filter(Boolean).join(", ") || "--";
+    const dmap = delaysCache[cid] || {};
+    const nodesHtml = (c.nodes || []).map(n => {
+      const isCur = n === c.current_node;
+      const ms = dmap[n];
+      const msTxt = typeof ms === "number" ? (ms > 0 ? `${ms} ms` : "超时") : "未测速";
+      return `
+        <div class="node-item ${isCur ? "active" : ""}" onclick="askSwitch('${cid}', '${esc(n).replace(/'/g, "\\'")}')">
+          <div class="node-name" title="${esc(n)}">
+            ${isCur ? '<span class="tag-cur">当前</span>' : ''}
+            <span>${esc(n)}</span>
+          </div>
+          <span class="delay ${delayClass(ms)}">${esc(msTxt)}</span>
+        </div>
+      `;
+    }).join("") || '<div style="padding:16px;color:var(--muted);font-size:13px;">暂无节点列表</div>';
+
+    const lockMode = c.lock_mode || "strict_ip";
+    const modeLabel = c.lock_mode_label || (lockMode === "jp_residential" ? "动态真家宽锁区" : "严锁单 IP");
+    const nextMode = lockMode === "jp_residential" ? "strict_ip" : "jp_residential";
+    const modeSwitchBtn = c.supports_residential_mode
+      ? `<button onclick="setLockMode('${cid}', '${nextMode}')">${lockMode === "jp_residential" ? "切回严锁单 IP" : "启用动态真家宽锁区"}</button>`
+      : "";
+
+    return `
+      <div class="card">
+        <div class="ch-header">
+          <div>
+            <div class="ch-title">${esc(c.label)}（端口 ${esc(c.port)}）</div>
+            <div class="acc-sub">当前节点：${esc(c.current_node || "--")}</div>
+          </div>
+          <span class="pill ${st.cls}"><span class="dot"></span>${esc(st.text)}</span>
+        </div>
+        <div class="ip-box">
+          <div>
+            <div class="lbl">当前真实出口 IP</div>
+            <div class="val mono">${esc(c.actual_ip || "无法探测")}</div>
+            <div class="acc-sub">${esc(loc)}</div>
+          </div>
+          <div>
+            <div class="lbl">${esc(modeLabel)}（当前基准 IP）</div>
+            <div class="val mono">${esc(c.locked_ip || "未锁定")}</div>
+            <div class="acc-sub">${esc(org)}</div>
+          </div>
+        </div>
+        <div class="ch-tools">
+          <button onclick="testDelays('${cid}', this)">全节点测速</button>
+          <button class="warn-btn" onclick="lockIp('${cid}')">将当前 IP 设为锁定基准</button>
+          ${modeSwitchBtn}
+          <span class="sub-meta">当前延迟：${c.delay_ms > 0 ? c.delay_ms + " ms" : "--"}</span>
+        </div>
+        <div class="node-list">${nodesHtml}</div>
+      </div>
+    `;
+  }).join("");
+
+  // 体检与日志
+  document.getElementById("health-list").innerHTML = (state.health_checks || []).map(h => {
+    const icon = h.level === "ok" ? "✅" : (h.level === "alert" ? "🚨" : "⚠️");
+    return `
+      <div class="check-item">
+        <span>${icon}</span>
+        <div>
+          <div class="t">${esc(h.title)}</div>
+          <div class="d">${esc(h.detail)}</div>
+        </div>
+      </div>
+    `;
+  }).join("");
+
+  document.getElementById("log-list").innerHTML = (state.events || []).slice(0, 25).map(e => `
+    <div class="log-row ${esc(e.level)}">
+      <span class="log-time mono">${esc(e.time)}</span>
+      <span>${esc(e.message)}</span>
+      ${e.count > 1 ? `<span class="log-count">×${esc(e.count)}</span>` : ""}
+    </div>
+  `).join("") || '<div style="color:var(--muted);font-size:12px;">暂无异常记录</div>';
+
+  renderHistory();
+}
+
+function renderHistory() {
+  const channels = (state && state.channels) || {};
+  const managedIds = Object.keys(channels).filter(cid => (channels[cid] || {}).managed);
+  const tabsEl = document.getElementById("hist-tabs");
+  if (tabsEl) {
+    const btns = [`<button class="hist-tab ${histFilter === "all" ? "active" : ""}" onclick="setHistFilter('all', this)">全部记录</button>`];
+    managedIds.forEach(cid => {
+      const lbl = (channels[cid] || {}).label || cid;
+      btns.push(`<button class="hist-tab ${histFilter === cid ? "active" : ""}" onclick="setHistFilter('${esc(cid)}', this)">${esc(lbl)}</button>`);
+    });
+    tabsEl.innerHTML = btns.join("");
+  }
+
+  const all = (state && state.ip_history) || [];
+  const filtered = histFilter === "all" ? all : all.filter(x => x.channel === histFilter);
+  document.getElementById("hist-count").textContent = `共 ${filtered.length} 条变更记录`;
+  document.getElementById("hist-body").innerHTML = filtered.map(h => `
+    <tr>
+      <td class="mono" style="white-space:nowrap;color:var(--muted);">${esc(h.time)}</td>
+      <td>${esc(h.accounts)}</td>
+      <td class="mono" style="font-weight:700;">${esc(h.ip)}</td>
+      <td>${esc(h.location)} · <span style="color:var(--muted);">${esc(h.org)}</span></td>
+      <td>${esc(h.reason)}${h.node ? `<div style="color:var(--muted);font-size:11px;">${esc(h.node)}</div>` : ""}</td>
+    </tr>
+  `).join("") || '<tr><td colspan="5" style="text-align:center;color:var(--muted);padding:18px;">暂无出口 IP 变更记录（首次巡检后自动留痕）</td></tr>';
+}
+
+function setHistFilter(f, btn) {
+  histFilter = f;
+  document.querySelectorAll(".hist-tab").forEach(el => el.classList.remove("active"));
+  if (btn) btn.classList.add("active");
+  renderHistory();
+}
+
+async function refresh() {
+  try {
+    state = await fetchJson("/api/status");
+    render();
+  } catch (e) {
+    showToast("刷新失败：" + e.message);
+  }
+}
+
+async function checkNow() {
+  const btn = document.getElementById("btn-check");
+  btn.disabled = true; btn.textContent = "巡检中...";
+  try {
+    state = await fetchJson("/api/check-now", { method: "POST" });
+    render();
+    showToast("巡检完成");
+  } catch (e) {
+    showToast("巡检失败：" + e.message);
+  } finally {
+    btn.disabled = false; btn.textContent = "立即巡检";
+  }
+}
+
+async function showDock() {
+  try {
+    const res = await fetchJson("/api/dock/show", { method: "POST" });
+    showToast(res.message || "悬浮条已唤醒到屏幕右侧");
+  } catch (e) {
+    showToast("唤醒失败：" + e.message);
+  }
+}
+
+async function separateWindows() {
+  try {
+    const res = await fetchJson("/api/windows/separate", { method: "POST" });
+    showToast(res.message || "已分开账号窗口");
+  } catch (e) {
+    showToast(e.message);
+  }
+}
+
+function openNoteModal(accId, accName) {
+  pendingNoteAcc = accId;
+  document.getElementById("note-modal-title").textContent = `填写「${accName}」风控 / 备忘`;
+  const cur = ((state && state.account_notes) || {})[accId] || "";
+  document.getElementById("note-input").value = cur;
+  document.getElementById("note-modal").classList.add("show");
+  setTimeout(() => document.getElementById("note-input").focus(), 60);
+}
+
+function closeNoteModal() {
+  pendingNoteAcc = null;
+  document.getElementById("note-modal").classList.remove("show");
+}
+
+async function saveNote() {
+  if (!pendingNoteAcc) return;
+  const note = document.getElementById("note-input").value;
+  try {
+    await fetchJson(`/api/account/${pendingNoteAcc}/note`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ note }),
+    });
+    closeNoteModal();
+    showToast("已保存备注");
+    await refresh();
+  } catch (e) {
+    showToast("保存失败：" + e.message);
+  }
+}
+
+async function syncSubscription() {
+  const btn = document.getElementById("btn-sync");
+  btn.disabled = true; btn.textContent = "同步中...";
+  try {
+    const res = await fetchJson("/api/sync-subscription", { method: "POST" });
+    showToast("同步成功：" + (res.summary || "已完成更新"));
+    await refresh();
+  } catch (e) {
+    showToast("同步失败：" + e.message);
+  } finally {
+    btn.disabled = false; btn.textContent = "同步最新订阅节点";
+  }
+}
+
+async function openAccount(accId) {
+  try {
+    const res = await fetchJson(`/api/window/${accId}/open`, { method: "POST" });
+    showToast(res.message || "操作成功");
+    setTimeout(refresh, 700);
+  } catch (e) {
+    showToast(e.message);
+  }
+}
+
+async function testDelays(chId, btn) {
+  btn.disabled = true; btn.textContent = "测速中...";
+  try {
+    const res = await fetchJson(`/api/channel/${chId}/delay`, { method: "POST" });
+    delaysCache[chId] = res.delays || {};
+    render();
+    const lbl = ((state && state.channels && state.channels[chId]) || {}).label || chId;
+    showToast(lbl + "节点测速完成");
+  } catch (e) {
+    showToast("测速失败：" + e.message);
+  } finally {
+    btn.disabled = false; btn.textContent = "全节点测速";
+  }
+}
+
+async function lockIp(chId) {
+  if (!confirm("确定把当前真实出口 IP 设为新的锁定基准吗？之后守卫将严格盯住这个 IP。")) return;
+  try {
+    const res = await fetchJson(`/api/channel/${chId}/lock-ip`, { method: "POST" });
+    showToast(`已锁定新基准 IP：${res.locked_ip}`);
+    await refresh();
+  } catch (e) {
+    showToast("锁定失败：" + e.message);
+  }
+}
+
+async function setLockMode(chId, mode) {
+  const modeCn = mode === "jp_residential" ? "动态真家宽锁区" : "严锁单 IP";
+  try {
+    await fetchJson(`/api/channel/${chId}/lock-mode`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode }),
+    });
+    showToast(`已切换为「${modeCn}」模式`);
+    await refresh();
+  } catch (e) {
+    showToast("切换模式失败：" + e.message);
+  }
+}
+
+function askSwitch(chId, nodeName) {
+  pendingSwitch = { chId, nodeName };
+  const lbl = ((state && state.channels && state.channels[chId]) || {}).label || chId;
+  document.getElementById("modal-desc").textContent =
+    `即将把「${lbl}」切换到：「${nodeName}」。`;
+  document.getElementById("modal-lock-ip").checked = true;
+  document.getElementById("switch-modal").classList.add("show");
+}
+
+function closeModal() {
+  pendingSwitch = null;
+  document.getElementById("switch-modal").classList.remove("show");
+}
+
+async function confirmSwitch() {
+  if (!pendingSwitch) return;
+  const { chId, nodeName } = pendingSwitch;
+  const lockIp = document.getElementById("modal-lock-ip").checked;
+  const btn = document.getElementById("modal-confirm-btn");
+  btn.disabled = true; btn.textContent = "切换中...";
+  try {
+    const res = await fetchJson(`/api/channel/${chId}/switch`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: nodeName, lock_ip: lockIp }),
+    });
+    closeModal();
+    showToast(`已切换到新节点（当前出口 IP：${res.new_ip || "探测中"}）`);
+    await refresh();
+  } catch (e) {
+    showToast("切换失败：" + e.message);
+  } finally {
+    btn.disabled = false; btn.textContent = "确认切换";
+  }
+}
+
+refresh();
+setInterval(refresh, 5000);
+</script>
+</body>
+</html>

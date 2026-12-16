@@ -1,0 +1,252 @@
+# -*- coding: utf-8 -*-
+"""Mihomo REST API 客户端、出口 IP 探测与本地 Clash 订阅安全同步。"""
+
+from concurrent.futures import ThreadPoolExecutor
+import json
+from pathlib import Path
+import shutil
+import urllib.parse
+import urllib.request
+import yaml
+
+from .config import (
+    CHANNELS,
+    CLASH_VERGE_DIR,
+    DELAY_TEST_URL,
+    SUBSCRIPTION_SYNC,
+    append_log,
+)
+
+_DIRECT_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def _ctrl_base(ctrl_port: int) -> str:
+    return f"http://127.0.0.1:{ctrl_port}"
+
+
+def api_get(ctrl_port: int, path: str, timeout: float = 8.0) -> dict:
+    req = urllib.request.Request(_ctrl_base(ctrl_port) + path, method="GET")
+    with _DIRECT_OPENER.open(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def api_put(ctrl_port: int, path: str, payload: dict, timeout: float = 8.0) -> dict:
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(
+        _ctrl_base(ctrl_port) + path,
+        data=body,
+        method="PUT",
+        headers={"Content-Type": "application/json"},
+    )
+    with _DIRECT_OPENER.open(req, timeout=timeout) as resp:
+        raw = resp.read().decode("utf-8").strip()
+        return json.loads(raw) if raw else {}
+
+
+def get_group_info(ctrl_port: int, group: str) -> dict:
+    d = api_get(ctrl_port, "/proxies/" + urllib.parse.quote(group))
+    return {"current": d.get("now"), "all": d.get("all", [])}
+
+
+def test_node_delay(ctrl_port: int, node_name: str, timeout_ms: int = 5000) -> int:
+    q = urllib.parse.quote(DELAY_TEST_URL, safe="")
+    path = (
+        "/proxies/"
+        + urllib.parse.quote(node_name)
+        + f"/delay?url={q}&timeout={timeout_ms}"
+    )
+    try:
+        d = api_get(ctrl_port, path, timeout=timeout_ms / 1000.0 + 3.0)
+        return int(d.get("delay", -1))
+    except Exception:
+        return -1
+
+
+def test_all_delays(ctrl_port: int, group: str, timeout_ms: int = 5000) -> dict:
+    names = get_group_info(ctrl_port, group)["all"]
+    if not names:
+        return {}
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        delays = list(ex.map(lambda n: test_node_delay(ctrl_port, n, timeout_ms), names))
+    return dict(zip(names, delays))
+
+
+def switch_node(ctrl_port: int, group: str, node_name: str) -> dict:
+    api_put(ctrl_port, "/proxies/" + urllib.parse.quote(group), {"name": node_name})
+    return get_group_info(ctrl_port, group)
+
+
+def reload_config(ctrl_port: int, config_path: Path) -> bool:
+    api_put(ctrl_port, "/configs?force=true", {"path": str(config_path)})
+    return True
+
+
+def get_exit_ip_info(proxy_port: int, timeout: float = 8.0) -> dict:
+    """通过指定本地代理端口探测真实出口 IP 与脱敏归属地信息。"""
+    proxy_url = f"http://127.0.0.1:{proxy_port}"
+    opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler({"http": proxy_url, "https": proxy_url})
+    )
+    for url in ("https://ipinfo.io/json", "https://api.ipify.org?format=json"):
+        try:
+            with opener.open(url, timeout=timeout) as resp:
+                d = json.loads(resp.read().decode("utf-8"))
+            ip = (d.get("ip") or "").strip()
+            if ip:
+                return {
+                    "ip": ip,
+                    "city": d.get("city") or "",
+                    "region": d.get("region") or "",
+                    "country": d.get("country") or "",
+                    "org": d.get("org") or "",
+                }
+        except Exception:
+            continue
+    return {"ip": None, "city": "", "region": "", "country": "", "org": ""}
+
+
+def _matches_rule(name: str, rule: dict) -> bool:
+    low = name.lower()
+    inc_all = [str(x).lower() for x in (rule.get("include_all") or [])]
+    inc_any = [str(x).lower() for x in (rule.get("include_any") or [])]
+    exc_any = [str(x).lower() for x in (rule.get("exclude_any") or [])]
+
+    if inc_all and not all(k in low for k in inc_all):
+        return False
+    if inc_any and not any(k in low for k in inc_any):
+        return False
+    if exc_any and any(k in low for k in exc_any):
+        return False
+    return True
+
+
+def filter_subscription_proxies(
+    proxies: list[dict],
+    channel_rules: dict[str, dict],
+) -> dict[str, list[dict]]:
+    """按各通道配置的关键词白/黑名单从订阅全量节点中安全筛选出对应节点。"""
+    grouped: dict[str, list[dict]] = {cid: [] for cid in channel_rules}
+    for p in proxies or []:
+        if not isinstance(p, dict):
+            continue
+        name = str(p.get("name") or "")
+        if not name:
+            continue
+        for cid, rule in channel_rules.items():
+            if _matches_rule(name, rule or {}):
+                grouped[cid].append(p)
+    return grouped
+
+
+def _merge_proxies(existing: list[dict], incoming: list[dict]) -> tuple[list[dict], list[str]]:
+    """以节点名为键合并节点：新参数覆盖旧参数，保留原有有效节点不丢失。"""
+    by_name: dict[str, dict] = {}
+    order: list[str] = []
+    for p in existing or []:
+        if isinstance(p, dict) and p.get("name"):
+            n = p["name"]
+            by_name[n] = p
+            order.append(n)
+    added: list[str] = []
+    for p in incoming or []:
+        n = p.get("name")
+        if not n:
+            continue
+        if n not in by_name:
+            order.append(n)
+            added.append(n)
+        by_name[n] = p
+    return [by_name[n] for n in order], added
+
+
+def sync_from_clash_verge(
+    clash_dir: Path = CLASH_VERGE_DIR,
+    channels: dict = CHANNELS,
+    sync_cfg: dict = SUBSCRIPTION_SYNC,
+) -> dict:
+    """从本机 Clash Verge 订阅缓存安全提取各受控区域节点并热重载。
+
+    注意：严禁返回、打印或记录任何服务器地址、密码、UUID 或订阅链接。
+    """
+    profiles_yaml = clash_dir / "profiles.yaml"
+    if not profiles_yaml.exists():
+        return {"ok": False, "error": "未找到本机 Clash Verge 订阅索引"}
+
+    meta = yaml.safe_load(profiles_yaml.read_text(encoding="utf-8")) or {}
+    items = meta.get("items") or []
+    keyword = str((sync_cfg or {}).get("profile_keyword") or "").strip()
+
+    target_file = None
+    if keyword:
+        for it in items:
+            if keyword in str(it.get("name") or ""):
+                target_file = it.get("file")
+                break
+    if not target_file:
+        cur_uid = meta.get("current")
+        for it in items:
+            if it.get("uid") == cur_uid and it.get("file"):
+                target_file = it.get("file")
+                break
+    if not target_file:
+        return {"ok": False, "error": "未在 Clash Verge 中定位到目标订阅文件"}
+
+    sub_path = clash_dir / "profiles" / target_file
+    if not sub_path.exists():
+        return {"ok": False, "error": "订阅本地缓存文件不存在，请先在 Clash 客户端更新一次订阅"}
+
+    sub_data = yaml.safe_load(sub_path.read_text(encoding="utf-8")) or {}
+    channel_rules = (sync_cfg or {}).get("channel_rules") or {}
+    if not channel_rules:
+        return {"ok": False, "error": "尚未在本地配置中定义 subscription_sync.channel_rules"}
+
+    grouped = filter_subscription_proxies(sub_data.get("proxies") or [], channel_rules)
+    if not any(grouped.values()):
+        return {"ok": False, "error": "未从订阅中识别出符合规则的目标节点"}
+
+    results: dict[str, dict] = {}
+    for ch_id, incoming in grouped.items():
+        if not incoming or ch_id not in channels or not channels[ch_id].get("managed"):
+            continue
+        ch = channels[ch_id]
+        cfg_path: Path = ch["config_path"]
+        ctrl_port: int = ch["ctrl_port"]
+        group: str = ch["group"]
+
+        prev_node = None
+        try:
+            prev_node = get_group_info(ctrl_port, group).get("current")
+        except Exception:
+            pass
+
+        cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) or {}
+        merged, added = _merge_proxies(cfg.get("proxies") or [], incoming)
+        cfg["proxies"] = merged
+        groups = cfg.get("proxy-groups") or []
+        if groups:
+            groups[0]["proxies"] = [p["name"] for p in merged]
+            cfg["proxy-groups"] = groups
+
+        cfg_path.parent.mkdir(parents=True, exist_ok=True)
+        if cfg_path.exists():
+            shutil.copy2(cfg_path, cfg_path.with_suffix(".yaml.bak"))
+        cfg_path.write_text(
+            yaml.safe_dump(cfg, allow_unicode=True, sort_keys=False),
+            encoding="utf-8",
+        )
+
+        try:
+            reload_config(ctrl_port, cfg_path)
+            if prev_node and prev_node in [p["name"] for p in merged]:
+                switch_node(ctrl_port, group, prev_node)
+        except Exception as exc:
+            append_log(f"{ch['label']}配置热重载异常：{exc}")
+
+        results[ch_id] = {"total": len(merged), "added": added}
+
+    summary_txt = "，".join(
+        f"{channels[cid]['label']} {info['total']} 条（新增 {len(info['added'])}）"
+        for cid, info in results.items()
+    )
+    append_log(f"已同步订阅节点：{summary_txt}")
+    return {"ok": True, "channels": results, "summary": summary_txt}

@@ -1,0 +1,574 @@
+# -*- coding: utf-8 -*-
+"""Windows 浏览器窗口探测、一键置顶聚焦、防呆启动与系统体检（配置驱动，无硬编码）。"""
+
+import ctypes
+from ctypes import wintypes
+import json
+import os
+import re
+import subprocess
+import time
+from typing import Optional
+import winreg
+
+from . import taskbar_helper
+from .config import (
+    ACCOUNTS,
+    CHROME_EXE,
+    DEFAULT_CHROME_USER_DATA,
+    HEALTH_CHECK_CFG,
+    append_log,
+)
+from .guard_engine import is_port_listening
+
+_user32 = ctypes.windll.user32
+_kernel32 = ctypes.windll.kernel32
+
+_CMDLINE_CACHE: dict[int, str] = {}
+_HWND_ACCOUNT_MAP: dict[int, str] = {}
+
+TH32CS_SNAPPROCESS = 0x00000002
+INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+
+
+class RECT(ctypes.Structure):
+    _fields_ = [
+        ("left", wintypes.LONG),
+        ("top", wintypes.LONG),
+        ("right", wintypes.LONG),
+        ("bottom", wintypes.LONG),
+    ]
+
+
+class PROCESSENTRY32W(ctypes.Structure):
+    _fields_ = [
+        ("dwSize", wintypes.DWORD),
+        ("cntUsage", wintypes.DWORD),
+        ("th32ProcessID", wintypes.DWORD),
+        ("th32DefaultHeapID", ctypes.POINTER(ctypes.c_ulong)),
+        ("th32ModuleID", wintypes.DWORD),
+        ("cntThreads", wintypes.DWORD),
+        ("th32ParentProcessID", wintypes.DWORD),
+        ("pcPriClassBase", wintypes.LONG),
+        ("dwFlags", wintypes.DWORD),
+        ("szExeFile", wintypes.WCHAR * 260),
+    ]
+
+
+def _snapshot_target_pids() -> dict[str, set[int]]:
+    """使用 Win32 Toolhelp 快照毫秒级获取目标进程 PID。"""
+    app_names = {
+        str(a.get("process_name") or "").lower()
+        for a in ACCOUNTS
+        if a.get("kind") == "app" and a.get("process_name")
+    }
+    targets: dict[str, set[int]] = {"chrome.exe": set()}
+    for name in app_names:
+        targets[name] = set()
+
+    snap = _kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+    if snap == INVALID_HANDLE_VALUE:
+        return targets
+    try:
+        entry = PROCESSENTRY32W()
+        entry.dwSize = ctypes.sizeof(PROCESSENTRY32W)
+        if _kernel32.Process32FirstW(snap, ctypes.byref(entry)):
+            while True:
+                exe_lower = entry.szExeFile.lower()
+                if exe_lower in targets:
+                    targets[exe_lower].add(int(entry.th32ProcessID))
+                if not _kernel32.Process32NextW(snap, ctypes.byref(entry)):
+                    break
+    finally:
+        _kernel32.CloseHandle(snap)
+    return targets
+
+
+def _refresh_cmdline_cache(chrome_pids: set[int]) -> dict[int, str]:
+    """仅对新出现的 chrome.exe PID 批量查询一次命令行，避免高频轮询开销。"""
+    for pid in [p for p in _CMDLINE_CACHE if p not in chrome_pids]:
+        _CMDLINE_CACHE.pop(pid, None)
+
+    missing = sorted(pid for pid in chrome_pids if pid not in _CMDLINE_CACHE)
+    if missing:
+        pid_list = ",".join(str(p) for p in missing)
+        ps_cmd = (
+            "Get-CimInstance Win32_Process -Filter \"Name='chrome.exe'\" | "
+            f"Where-Object {{ $_.ProcessId -in @({pid_list}) }} | "
+            "Select-Object ProcessId, CommandLine | ConvertTo-Json -Compress"
+        )
+        try:
+            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+            out = subprocess.check_output(
+                ["powershell", "-NoProfile", "-Command", ps_cmd],
+                timeout=6,
+                creationflags=creationflags,
+                stderr=subprocess.DEVNULL,
+            ).decode("utf-8", errors="ignore").strip()
+            if out:
+                parsed = json.loads(out)
+                if isinstance(parsed, dict):
+                    parsed = [parsed]
+                for item in parsed or []:
+                    pid = int(item.get("ProcessId", 0))
+                    _CMDLINE_CACHE[pid] = str(item.get("CommandLine") or "")
+        except Exception:
+            pass
+        for pid in missing:
+            _CMDLINE_CACHE.setdefault(pid, "")
+    return {pid: _CMDLINE_CACHE.get(pid, "") for pid in chrome_pids}
+
+
+def _enum_visible_windows(filter_pids: set[int]) -> list[dict]:
+    """使用 user32 枚举指定 PID 集合下的可见顶层窗口。"""
+    results: list[dict] = []
+    if not filter_pids:
+        return results
+
+    WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+    def callback(hwnd, _lparam):
+        if not _user32.IsWindowVisible(hwnd):
+            return True
+        pid = wintypes.DWORD()
+        _user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        pid_int = int(pid.value)
+        if pid_int not in filter_pids:
+            return True
+        length = _user32.GetWindowTextLengthW(hwnd)
+        if length <= 0:
+            return True
+        buf = ctypes.create_unicode_buffer(length + 1)
+        _user32.GetWindowTextW(hwnd, buf, length + 1)
+        title = buf.value.strip()
+        if not title or "DevTools" in title:
+            return True
+        results.append({"hwnd": int(hwnd), "pid": pid_int, "title": title})
+        return True
+
+    _user32.EnumWindows(WNDENUMPROC(callback), 0)
+    return results
+
+
+def _focus_hwnd(hwnd: int) -> bool:
+    """将指定窗口恢复并拉到前台最上方（支持绕过窗口折叠）。"""
+    SW_RESTORE = 9
+    try:
+        if _user32.IsIconic(hwnd):
+            _user32.ShowWindow(hwnd, SW_RESTORE)
+        fg = _user32.GetForegroundWindow()
+        cur_tid = _kernel32.GetCurrentThreadId()
+        fg_tid = _user32.GetWindowThreadProcessId(fg, None) if fg else 0
+        if fg_tid and fg_tid != cur_tid:
+            _user32.AttachThreadInput(cur_tid, fg_tid, True)
+            _user32.BringWindowToTop(hwnd)
+            _user32.SetForegroundWindow(hwnd)
+            _user32.AttachThreadInput(cur_tid, fg_tid, False)
+        else:
+            _user32.BringWindowToTop(hwnd)
+            _user32.SetForegroundWindow(hwnd)
+        return True
+    except Exception:
+        return False
+
+
+def _classify_chrome_pids(cmdlines: dict[int, str]) -> dict:
+    isolated_specs = [
+        (a["id"], os.path.normpath(str(a["user_data_dir"])).lower())
+        for a in ACCOUNTS
+        if a.get("kind") == "chrome" and a.get("user_data_dir")
+    ]
+    shared_ports = {
+        int(a["port"])
+        for a in ACCOUNTS
+        if a.get("kind") == "chrome" and not a.get("user_data_dir") and a.get("port")
+    }
+
+    isolated_pids: dict[str, set[int]] = {aid: set() for aid, _ in isolated_specs}
+    shared_pids: dict[int, set[int]] = {p: set() for p in shared_ports}
+    unsafe_default_pids: set[int] = set()
+
+    for pid, cmd in cmdlines.items():
+        if not cmd:
+            continue
+        low = cmd.lower()
+        if "--type=" in low:
+            continue
+        matched_isolated = False
+        for aid, norm_dir in isolated_specs:
+            if norm_dir and norm_dir in low.replace("/", "\\"):
+                isolated_pids[aid].add(pid)
+                matched_isolated = True
+                break
+        if matched_isolated:
+            continue
+        if "--user-data-dir=" not in low:
+            matched_port = None
+            for p in shared_ports:
+                if f"127.0.0.1:{p}" in low:
+                    matched_port = p
+                    break
+            if matched_port is not None:
+                shared_pids[matched_port].add(pid)
+            elif shared_ports:
+                unsafe_default_pids.add(pid)
+
+    return {
+        "isolated_pids": isolated_pids,
+        "shared_pids": shared_pids,
+        "unsafe_default_pids": unsafe_default_pids,
+    }
+
+
+def _match_windows_to_accounts() -> tuple[dict[str, dict], dict]:
+    pids_map = _snapshot_target_pids()
+    chrome_pids = pids_map.get("chrome.exe", set())
+    cmdlines = _refresh_cmdline_cache(chrome_pids)
+    classified = _classify_chrome_pids(cmdlines)
+
+    all_main_pids = set(classified["unsafe_default_pids"])
+    for pset in classified["isolated_pids"].values():
+        all_main_pids |= pset
+    for pset in classified["shared_pids"].values():
+        all_main_pids |= pset
+    for exe_key, pset in pids_map.items():
+        if exe_key != "chrome.exe":
+            all_main_pids |= pset
+
+    visible = _enum_visible_windows(all_main_pids)
+
+    for old_hwnd in [h for h in _HWND_ACCOUNT_MAP if not _user32.IsWindow(h)]:
+        _HWND_ACCOUNT_MAP.pop(old_hwnd, None)
+
+    wins_by_acc: dict[str, list[dict]] = {a["id"]: [] for a in ACCOUNTS}
+
+    # 1. 独立目录账号窗口
+    for aid, pset in classified["isolated_pids"].items():
+        wins = [w for w in visible if w["pid"] in pset]
+        for w in wins:
+            _HWND_ACCOUNT_MAP[w["hwnd"]] = aid
+        wins_by_acc[aid] = wins
+
+    # 2. 共用默认 Chrome 目录但不同 Profile 的账号窗口
+    shared_by_port: dict[int, list[dict]] = {}
+    for acc in ACCOUNTS:
+        if acc.get("kind") == "chrome" and not acc.get("user_data_dir") and acc.get("port"):
+            shared_by_port.setdefault(int(acc["port"]), []).append(acc)
+
+    for port, accs in shared_by_port.items():
+        pset = classified["shared_pids"].get(port, set())
+        port_wins = [w for w in visible if w["pid"] in pset]
+        # 优先匹配带特定关键词的非默认档案，其余归给 Default 档案（或首个档案）
+        default_acc = next(
+            (a for a in accs if str(a.get("profile_dir") or "").lower() == "default"),
+            accs[0],
+        )
+        specific_accs = [a for a in accs if a["id"] != default_acc["id"]]
+        valid_ids = {a["id"] for a in accs}
+
+        for w in port_wins:
+            hwnd = w["hwnd"]
+            low_title = w["title"].lower()
+            matched_id = None
+            for sa in specific_accs:
+                kws = [str(k).lower() for k in (sa.get("title_keywords") or []) if k]
+                if kws and any(k in low_title for k in kws):
+                    matched_id = sa["id"]
+                    break
+            if not matched_id:
+                remembered = _HWND_ACCOUNT_MAP.get(hwnd)
+                if remembered in valid_ids and remembered != default_acc["id"]:
+                    matched_id = remembered
+                else:
+                    matched_id = default_acc["id"]
+            _HWND_ACCOUNT_MAP[hwnd] = matched_id
+            wins_by_acc[matched_id].append(w)
+
+    # 3. 桌面应用窗口
+    for acc in ACCOUNTS:
+        if acc.get("kind") == "app":
+            exe_key = str(acc.get("process_name") or "").lower()
+            pset = pids_map.get(exe_key, set())
+            wins_by_acc[acc["id"]] = [w for w in visible if w["pid"] in pset]
+
+    mapping: dict[str, dict] = {}
+    for acc in ACCOUNTS:
+        aid = acc["id"]
+        wins = wins_by_acc.get(aid, [])
+        if acc.get("kind") == "app":
+            exe_key = str(acc.get("process_name") or "").lower()
+            running = bool(pids_map.get(exe_key))
+        elif acc.get("user_data_dir"):
+            running = bool(classified["isolated_pids"].get(aid)) or bool(wins)
+        else:
+            running = bool(wins)
+
+        mapping[aid] = {
+            "id": aid,
+            "name": acc.get("name", aid),
+            "subtitle": acc.get("subtitle", ""),
+            "region": acc.get("region", ""),
+            "badge": acc.get("badge", ""),
+            "badge_type": acc.get("badge_type", "info"),
+            "badge_color": acc.get("badge_color", "#0369a1"),
+            "flag": acc.get("flag", "🌐"),
+            "channel": acc.get("channel", ""),
+            "port": acc.get("port", 0),
+            "kind": acc.get("kind", "chrome"),
+            "running": running,
+            "window_count": len(wins),
+            "hwnd": wins[0]["hwnd"] if wins else None,
+            "all_hwnds": [int(w["hwnd"]) for w in wins],
+            "window_title": _sanitize_title(wins[0]["title"]) if wins else "",
+        }
+    return mapping, classified
+
+
+def _sanitize_title(title: str) -> str:
+    """对窗口标题中可能包含完整邮箱的部分做轻量打码。"""
+    return re.sub(
+        r"([a-zA-Z0-9_.+-]{2})[a-zA-Z0-9_.+-]*(@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+)",
+        r"\1***\2",
+        title,
+    )
+
+
+def get_accounts_status() -> list[dict]:
+    mapping, _ = _match_windows_to_accounts()
+    return [mapping[acc["id"]] for acc in ACCOUNTS]
+
+
+def launch_or_focus(acc_id: str, channel_snapshot: Optional[dict] = None) -> dict:
+    """安全拉起或聚焦指定账号窗口；绝不允许在通道离线或串线风险下启动。"""
+    acc = next((a for a in ACCOUNTS if a["id"] == acc_id), None)
+    if not acc:
+        return {"ok": False, "error": "未找到该账号配置"}
+
+    mapping, classified = _match_windows_to_accounts()
+    cur = mapping.get(acc_id, {})
+
+    if acc.get("kind") == "app":
+        if cur.get("hwnd"):
+            _focus_hwnd(cur["hwnd"])
+            return {"ok": True, "action": "focused", "message": f"已将 {acc['name']} 切到最前"}
+        return {"ok": False, "error": f"{acc['name']}当前未运行，请手动启动"}
+
+    port = int(acc.get("port") or 0)
+    if not is_port_listening(port):
+        return {
+            "ok": False,
+            "error": f"{acc.get('region', '')}代理端口 {port} 未运行，为防裸连已阻止打开窗口",
+        }
+
+    if channel_snapshot:
+        ch_snap = channel_snapshot.get(acc.get("channel", ""), {})
+        if ch_snap.get("status") in ("alert", "ip_drift"):
+            return {
+                "ok": False,
+                "error": f"{acc.get('region', '')}通道当前处于异常告警状态（{ch_snap.get('message')}），请先处理后再开窗",
+            }
+
+    if not acc.get("user_data_dir") and classified["unsafe_default_pids"]:
+        return {
+            "ok": False,
+            "error": f"检测到电脑上已有未走 {port} 代理的默认 Chrome 窗口正在运行，请先关闭它再从总控台启动，防止串线",
+        }
+
+    if cur.get("hwnd"):
+        _focus_hwnd(cur["hwnd"])
+        sync_taskbar_groups()
+        return {"ok": True, "action": "focused", "message": f"已把 {acc['name']} 窗口拉到屏幕最前"}
+
+    if not CHROME_EXE.exists():
+        return {"ok": False, "error": "未找到本机 Chrome 浏览器程序"}
+
+    creationflags = (
+        getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
+        | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+    )
+    try:
+        subprocess.Popen(
+            [str(CHROME_EXE), *(acc.get("launch_args") or [])],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=creationflags,
+        )
+    except Exception as exc:
+        return {"ok": False, "error": f"启动窗口失败：{exc}"}
+
+    append_log(f"已通过安全通道 {port} 启动 {acc['name']}")
+    time.sleep(1.2)
+    mapping_after, _ = _match_windows_to_accounts()
+    hwnd_after = mapping_after.get(acc_id, {}).get("hwnd")
+    if hwnd_after:
+        _HWND_ACCOUNT_MAP[hwnd_after] = acc_id
+        _focus_hwnd(hwnd_after)
+    sync_taskbar_groups()
+    return {"ok": True, "action": "launched", "message": f"已为你打开 {acc['name']} 独立窗口"}
+
+
+def get_foreground_account() -> dict:
+    """识别当前正在前台使用的窗口是否属于托管 Chrome 账号，并返回其屏幕矩形。"""
+    fg = int(_user32.GetForegroundWindow() or 0)
+    if not fg:
+        return {"active": False, "acc_id": None}
+    chrome_accs = [a["id"] for a in ACCOUNTS if a.get("kind") == "chrome"]
+    mapping, _ = _match_windows_to_accounts()
+
+    matched_id = None
+    for aid in chrome_accs:
+        if fg in (mapping.get(aid, {}).get("all_hwnds") or []):
+            matched_id = aid
+            break
+    if not matched_id and fg in _HWND_ACCOUNT_MAP:
+        cand = _HWND_ACCOUNT_MAP[fg]
+        if cand in chrome_accs:
+            matched_id = cand
+    if not matched_id:
+        return {"active": False, "acc_id": None}
+
+    rect = RECT()
+    if not _user32.GetWindowRect(fg, ctypes.byref(rect)):
+        return {"active": False, "acc_id": None}
+    return {
+        "active": True,
+        "acc_id": matched_id,
+        "hwnd": fg,
+        "rect": [int(rect.left), int(rect.top), int(rect.right), int(rect.bottom)],
+    }
+
+
+def separate_account_windows() -> dict:
+    """将当前已打开的各托管账号窗口横向平铺分开，互不重叠。"""
+    mapping, _ = _match_windows_to_accounts()
+    chrome_accs = [a for a in ACCOUNTS if a.get("kind") == "chrome"]
+    opened: list[tuple[str, str, int]] = []
+    seen_hwnds: set[int] = set()
+    for acc in chrome_accs:
+        aid = acc["id"]
+        hwnd = mapping.get(aid, {}).get("hwnd")
+        if hwnd and hwnd not in seen_hwnds:
+            seen_hwnds.add(hwnd)
+            opened.append((aid, acc.get("name", aid), int(hwnd)))
+
+    if not opened:
+        return {"ok": False, "error": "当前没有已打开的账号窗口，请先打开对应账号窗口"}
+
+    work = RECT()
+    SPI_GETWORKAREA = 0x0030
+    if not _user32.SystemParametersInfoW(SPI_GETWORKAREA, 0, ctypes.byref(work), 0):
+        work.left, work.top = 0, 0
+        work.right = _user32.GetSystemMetrics(0)
+        work.bottom = _user32.GetSystemMetrics(1)
+
+    total_w = work.right - work.left
+    total_h = work.bottom - work.top
+    gap = 6
+    n = len(opened)
+    SW_RESTORE = 9
+    SWP_NOACTIVATE = 0x0010
+
+    if n == 1:
+        w = min(1440, total_w - 40)
+        x = work.left + (total_w - w) // 2
+        hwnd = opened[0][2]
+        _user32.ShowWindow(hwnd, SW_RESTORE)
+        _user32.SetWindowPos(hwnd, 0, x, work.top + 8, w, total_h - 16, SWP_NOACTIVATE)
+    else:
+        col_w = (total_w - gap * (n + 1)) // n
+        for idx, (_aid, _lbl, hwnd) in enumerate(opened):
+            x = work.left + gap + idx * (col_w + gap)
+            _user32.ShowWindow(hwnd, SW_RESTORE)
+            _user32.SetWindowPos(hwnd, 0, x, work.top, col_w, total_h, SWP_NOACTIVATE)
+
+    names = "、".join(x[1] for x in opened)
+    missing = [a.get("name", a["id"]) for a in chrome_accs if not any(o[0] == a["id"] for o in opened)]
+    msg = f"已将 {names} 窗口横向分开摆放"
+    if missing:
+        msg += f"（{'、'.join(missing)} 当前未打开）"
+    return {"ok": True, "separated": [o[0] for o in opened], "message": msg}
+
+
+def sync_taskbar_groups(force: bool = False) -> dict:
+    """将各在跑账号窗口拆成独立任务栏图标并挂专属彩色角标。"""
+    mapping, _ = _match_windows_to_accounts()
+    updated = 0
+    for acc in ACCOUNTS:
+        if acc.get("kind") != "chrome":
+            continue
+        aid = acc["id"]
+        for hwnd in mapping.get(aid, {}).get("all_hwnds") or []:
+            if taskbar_helper.apply_window_identity(int(hwnd), aid, force=force):
+                updated += 1
+    return {"ok": True, "updated": updated}
+
+
+def run_health_check() -> list[dict]:
+    """执行系统防呆安全体检（只读，绝不修改任何浏览器档案）。"""
+    checks: list[dict] = []
+
+    prog_id = ""
+    try:
+        key_path = r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice"
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path) as k:
+            prog_id, _ = winreg.QueryValueEx(k, "ProgId")
+    except Exception:
+        pass
+
+    if "edge" in prog_id.lower():
+        checks.append({
+            "id": "default_browser",
+            "level": "ok",
+            "title": "系统默认浏览器隔离安全",
+            "detail": "当前默认浏览器为 Edge，外部链接不会误拉起 Chrome 账号窗口。",
+        })
+    else:
+        checks.append({
+            "id": "default_browser",
+            "level": "warning",
+            "title": "建议把系统默认浏览器设为 Edge",
+            "detail": f"当前默认浏览器不是 Edge（{prog_id or '未知'}），其他软件点链接可能误打开默认 Chrome。",
+        })
+
+    legacy_rules = HEALTH_CHECK_CFG.get("legacy_profile_warnings") or []
+    local_state = DEFAULT_CHROME_USER_DATA / "Local State"
+    if legacy_rules and local_state.exists():
+        try:
+            d = json.loads(local_state.read_text(encoding="utf-8"))
+            info_cache = d.get("profile", {}).get("info_cache", {})
+            for rule in legacy_rules:
+                pdir = str(rule.get("profile_dir") or "")
+                kws = [str(k).lower() for k in (rule.get("match_keywords") or [])]
+                p_info = info_cache.get(pdir)
+                if p_info and any(
+                    k in str(p_info.get("user_name", "")).lower()
+                    or k in str(p_info.get("name", "")).lower()
+                    for k in kws
+                ):
+                    checks.append({
+                        "id": f"legacy_{pdir}",
+                        "level": "warning",
+                        "title": str(rule.get("title") or f"默认 Chrome 中存在跨区旧档案 {pdir}"),
+                        "detail": str(rule.get("detail") or "请勿误点该旧档案，确认无用后再手动清理。"),
+                    })
+        except Exception:
+            pass
+
+    _, classified = _match_windows_to_accounts()
+    if classified["unsafe_default_pids"]:
+        checks.append({
+            "id": "unsafe_chrome",
+            "level": "alert",
+            "title": "发现未绑定安全代理的默认 Chrome 进程",
+            "detail": "当前有普通 Chrome 没走指定家宽端口，请关闭它以防共用目录账号串线。",
+        })
+    else:
+        checks.append({
+            "id": "unsafe_chrome",
+            "level": "ok",
+            "title": "所有在跑账号窗口均走指定家宽",
+            "detail": "未发现脱轨或裸连的账号浏览器进程。",
+        })
+
+    return checks
