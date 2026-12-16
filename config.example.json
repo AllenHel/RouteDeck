@@ -71,7 +71,7 @@
       "channel": "jp",
       "port": 7893,
       "kind": "chrome",
-      "user_data_dir": "%USERPROFILE%\\ChromeProfiles\\JP",
+      "user_data_dir": "~/ChromeProfiles/JP",
       "profile_dir": null,
       "title_keywords": ["jp_main"],
       "taskbar_color": "#0284c7",

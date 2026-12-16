@@ -215,7 +215,7 @@
       <span class="sub-meta" id="checked-meta">最近巡检：--</span>
       <button id="btn-check" onclick="checkNow()">立即巡检</button>
       <button onclick="separateWindows()">一键分开窗口</button>
-      <button onclick="showDock()">唤醒悬浮条</button>
+      <button id="btn-dock" onclick="showDock()">唤醒悬浮条</button>
       <button id="btn-sync" class="primary" onclick="syncSubscription()">同步最新订阅节点</button>
     </div>
   </div>
@@ -348,6 +348,10 @@ function delayClass(ms) {
 
 function render() {
   if (!state) return;
+  const dockBtn = document.getElementById("btn-dock");
+  if (dockBtn) {
+    dockBtn.textContent = state.platform === "macos" ? "检查/启动顶部菜单栏" : "唤醒悬浮条";
+  }
   const pill = document.getElementById("overall-pill");
   const ov = state.overall || "warning";
   pill.className = "pill " + ov;

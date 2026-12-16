@@ -1,0 +1,194 @@
+# -*- coding: utf-8 -*-
+"""Windows / macOS 双平台配置探测、苹果端纯逻辑、菜单栏格式化及脚本规范单元测试。"""
+
+import json
+from pathlib import Path
+import subprocess
+import sys
+import unittest
+from unittest import mock
+
+from src import config as cfg_mod
+from src.mac_menubar import format_menubar_summary
+from src.window_manager_mac import (
+    _classify_chrome_pids_mac,
+    _compute_tile_rects,
+    _detect_mac_default_browser_from_plist,
+    _parse_ps_output,
+    launch_or_focus,
+)
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+class TestCrossPlatformConfig(unittest.TestCase):
+    def test_expand_path_expands_tilde(self):
+        expanded = cfg_mod._expand_path("~/ChromeProfiles/JP")
+        self.assertIsNotNone(expanded)
+        self.assertNotIn("~", str(expanded))
+        self.assertTrue(str(expanded).replace("\\", "/").endswith("ChromeProfiles/JP"))
+
+    def test_detect_paths_macos_vs_windows(self):
+        mac_chrome = cfg_mod._detect_chrome_exe(platform_name="macos")
+        win_chrome = cfg_mod._detect_chrome_exe(platform_name="windows")
+        self.assertIn("Google Chrome.app", mac_chrome.as_posix())
+        self.assertIn("chrome.exe", win_chrome.as_posix().lower())
+
+        mac_mihomo = cfg_mod._detect_mihomo_exe(platform_name="macos")
+        win_mihomo = cfg_mod._detect_mihomo_exe(platform_name="windows")
+        self.assertIn("Clash Verge.app", mac_mihomo.as_posix())
+        self.assertIn("verge-mihomo.exe", win_mihomo.as_posix().lower())
+
+        mac_data = cfg_mod._detect_chrome_user_data(platform_name="macos")
+        self.assertTrue(mac_data.as_posix().endswith("Application Support/Google/Chrome"))
+
+
+class TestMacWindowManagerLogic(unittest.TestCase):
+    def test_parse_ps_output(self):
+        sample = "\n".join([
+            "  1234 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome --user-data-dir=/Users/demo/ChromeProfiles/JP --proxy-server=http://127.0.0.1:7893",
+            "  1235 /Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Helper.app/Contents/MacOS/Google Chrome Helper --type=renderer",
+            "invalid line",
+        ])
+        parsed = _parse_ps_output(sample)
+        self.assertIn(1234, parsed)
+        self.assertIn(1235, parsed)
+        self.assertTrue(parsed[1234].startswith("/Applications/Google Chrome.app"))
+
+    def test_classify_chrome_pids_mac(self):
+        accounts = [
+            {"id": "acc_jp", "kind": "chrome", "port": 7893, "user_data_dir": "/Users/demo/ChromeProfiles/JP"},
+            {"id": "acc_us1", "kind": "chrome", "port": 7894, "user_data_dir": None, "profile_dir": "Default"},
+        ]
+        cmdlines = {
+            101: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome --user-data-dir=/Users/demo/ChromeProfiles/JP --proxy-server=http://127.0.0.1:7893",
+            102: "/Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Helper.app/Contents/MacOS/Google Chrome Helper --type=gpu-process",
+            103: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome --profile-directory=Default --proxy-server=http://127.0.0.1:7894",
+            104: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        }
+        res = _classify_chrome_pids_mac(cmdlines, accounts=accounts)
+        self.assertEqual(res["isolated_pids"]["acc_jp"], {101})
+        self.assertEqual(res["shared_pids"][7894], {103})
+        self.assertEqual(res["unsafe_default_pids"], {104})
+
+    def test_detect_mac_default_browser_from_plist(self):
+        safari_plist = {
+            "LSHandlers": [
+                {"LSHandlerURLScheme": "https", "LSHandlerRoleAll": "com.apple.Safari"},
+            ]
+        }
+        chrome_plist = {
+            "LSHandlers": [
+                {"LSHandlerURLScheme": "https", "LSHandlerRoleAll": "com.google.Chrome"},
+            ]
+        }
+        self.assertEqual(_detect_mac_default_browser_from_plist(safari_plist), "com.apple.safari")
+        self.assertEqual(_detect_mac_default_browser_from_plist(chrome_plist), "com.google.chrome")
+        self.assertEqual(_detect_mac_default_browser_from_plist({}), "")
+
+    def test_compute_tile_rects_respects_menubar_and_splits_evenly(self):
+        r1 = _compute_tile_rects((0, 0, 1440, 900), 1)
+        self.assertEqual(len(r1), 1)
+        self.assertGreaterEqual(r1[0][1], 30)
+
+        r3 = _compute_tile_rects((0, 25, 1500, 900), 3, gap=8)
+        self.assertEqual(len(r3), 3)
+        for rect in r3:
+            self.assertGreaterEqual(rect[1], 30)
+        self.assertLess(r3[0][0] + r3[0][2], r3[1][0])
+        self.assertLess(r3[1][0] + r3[1][2], r3[2][0])
+
+    def test_launch_or_focus_blocks_offline_port_and_alert_channel(self):
+        fake_accounts = [
+            {
+                "id": "acc_demo_us",
+                "name": "美国示例号",
+                "region": "美国",
+                "channel": "us",
+                "port": 7894,
+                "kind": "chrome",
+                "user_data_dir": None,
+                "profile_dir": "Default",
+                "launch_args": [],
+            }
+        ]
+        with mock.patch("src.window_manager_mac.ACCOUNTS", fake_accounts), mock.patch(
+            "src.window_manager_mac._match_windows_to_accounts",
+            return_value=({"acc_demo_us": {}}, {"unsafe_default_pids": set(), "isolated_pids": {}, "shared_pids": {}}),
+        ):
+            r_off = launch_or_focus("acc_demo_us", port_check_fn=lambda _p: False)
+            self.assertFalse(r_off["ok"])
+            self.assertIn("防裸连", r_off["error"])
+
+            r_alert = launch_or_focus(
+                "acc_demo_us",
+                channel_snapshot={"us": {"status": "ip_drift", "message": "出口 IP 漂移"}},
+                port_check_fn=lambda _p: True,
+            )
+            self.assertFalse(r_alert["ok"])
+            self.assertIn("异常告警", r_alert["error"])
+
+        with mock.patch("src.window_manager_mac.ACCOUNTS", fake_accounts), mock.patch(
+            "src.window_manager_mac._match_windows_to_accounts",
+            return_value=({"acc_demo_us": {}}, {"unsafe_default_pids": {999}, "isolated_pids": {}, "shared_pids": {}}),
+        ):
+            r_unsafe = launch_or_focus("acc_demo_us", port_check_fn=lambda _p: True)
+            self.assertFalse(r_unsafe["ok"])
+            self.assertIn("防止串线", r_unsafe["error"])
+
+
+class TestMacMenubarAndScripts(unittest.TestCase):
+    def test_format_menubar_summary_states(self):
+        empty_res = format_menubar_summary({})
+        self.assertEqual(empty_res["title"], "⚪ PM")
+
+        sample = {
+            "overall_status": "alert",
+            "channels": {
+                "daily": {"label": "日常", "managed": False},
+                "jp": {"label": "日本家宽", "managed": True, "current_ip": "203.0.113.10", "status": "ok"},
+                "us": {"label": "美国家宽", "managed": True, "current_ip": "198.51.100.20", "status": "ip_drift"},
+            },
+            "accounts": [
+                {"id": "a1", "name": "主号", "region": "日本", "flag": "🇯🇵", "kind": "chrome", "running": True},
+                {"id": "a2", "name": "副号", "region": "美国", "flag": "🇺🇸", "kind": "chrome", "running": False},
+                {"id": "app1", "name": "桌面端", "kind": "app", "running": True},
+            ],
+        }
+        res = format_menubar_summary(sample)
+        self.assertEqual(res["title"], "🔴 PM")
+        self.assertEqual(len(res["channels"]), 2)
+        self.assertIn("203.0.113.10", res["channels"][0]["text"])
+        self.assertEqual(len(res["accounts"]), 2)
+        self.assertIn("切换", res["accounts"][0]["text"])
+        self.assertIn("打开", res["accounts"][1]["text"])
+
+    def test_mac_shell_scripts_use_lf_and_valid_shebang(self):
+        expected = [
+            "start_mac.sh",
+            "stop_mac.sh",
+            "open_dashboard_mac.sh",
+            "install_mac_autostart.sh",
+        ]
+        for fname in expected:
+            p = ROOT / "scripts" / fname
+            self.assertTrue(p.exists(), f"Missing {p}")
+            raw = p.read_bytes()
+            self.assertGreater(len(raw), 50)
+            self.assertNotIn(b"\r", raw, f"CRLF detected in {fname}")
+            self.assertTrue(raw.startswith(b"#!/usr/bin/env bash\n"), f"Bad shebang in {fname}")
+
+    def test_detect_env_runs_clean_json(self):
+        out = subprocess.check_output(
+            [sys.executable, str(ROOT / "scripts" / "detect_env.py")],
+            cwd=str(ROOT),
+            timeout=10,
+        ).decode("utf-8")
+        data = json.loads(out)
+        self.assertIn("platform", data)
+        self.assertIn("listening_proxy_ports", data)
+        self.assertIn("rumps_installed", data)
+
+
+if __name__ == "__main__":
+    unittest.main()

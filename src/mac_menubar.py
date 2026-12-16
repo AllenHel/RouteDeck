@@ -1,0 +1,382 @@
+# -*- coding: utf-8 -*-
+"""macOS 原生顶部菜单栏状态图标（基于 rumps）与置顶穿透顶部彩色身份提示条。"""
+
+import importlib.util
+import json
+import sys
+import threading
+import urllib.request
+import webbrowser
+
+from .config import PANEL_HOST, PANEL_PORT, RUNTIME_DIR
+
+BASE_URL = f"http://{PANEL_HOST}:{PANEL_PORT}"
+_DIRECT_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+_LOCK_FP = None
+
+
+def format_menubar_summary(status_data: dict) -> dict:
+    """将 /api/status 响应格式化为苹果顶部菜单栏标题、通道状态行与账号快捷列表。"""
+    if not status_data or not isinstance(status_data, dict):
+        return {
+            "title": "⚪ PM",
+            "overall_status": "unknown",
+            "channels": [],
+            "accounts": [],
+        }
+
+    overall = str(status_data.get("overall_status") or "ok")
+    title_map = {
+        "ok": "🟢 PM",
+        "warning": "🟡 PM",
+        "alert": "🔴 PM",
+    }
+    title = title_map.get(overall, "⚪ PM")
+
+    channels_out: list[dict] = []
+    for ch_id, ch in (status_data.get("channels") or {}).items():
+        if not isinstance(ch, dict) or not ch.get("managed"):
+            continue
+        label = ch.get("label") or ch_id
+        ip = ch.get("current_ip") or "离线"
+        st = ch.get("status") or "warning"
+        badge_txt = {
+            "ok": "已锁正常",
+            "warning": "波动恢复中",
+            "alert": "异常告警",
+            "ip_drift": "IP漂移拦截",
+        }.get(st, st)
+        channels_out.append({
+            "id": ch_id,
+            "status": st,
+            "text": f"{label} · {ip} · {badge_txt}",
+        })
+
+    accounts_out: list[dict] = []
+    for acc in status_data.get("accounts") or []:
+        if not isinstance(acc, dict) or acc.get("kind") != "chrome":
+            continue
+        running = bool(acc.get("running"))
+        flag = acc.get("flag") or "🌐"
+        name = acc.get("name") or acc.get("id")
+        region = acc.get("region") or ""
+        state_lbl = "切换" if running else "打开"
+        accounts_out.append({
+            "id": acc.get("id"),
+            "name": name,
+            "running": running,
+            "text": f"{flag} {name}（{region}）· {state_lbl}",
+        })
+
+    return {
+        "title": title,
+        "overall_status": overall,
+        "channels": channels_out,
+        "accounts": accounts_out,
+    }
+
+
+def _http_get(path: str, timeout: float = 2.5) -> dict:
+    with _DIRECT_OPENER.open(BASE_URL + path, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def _http_post(path: str, timeout: float = 4.5) -> dict:
+    req = urllib.request.Request(BASE_URL + path, data=b"{}", method="POST")
+    req.add_header("Content-Type", "application/json")
+    with _DIRECT_OPENER.open(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def _acquire_single_instance_lock() -> bool:
+    global _LOCK_FP
+    if sys.platform == "win32":
+        return True
+    try:
+        import fcntl
+
+        RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
+        fp = (RUNTIME_DIR / ".mac_menubar.lock").open("w", encoding="utf-8")
+        fcntl.flock(fp.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        _LOCK_FP = fp
+        return True
+    except OSError:
+        return False
+    except Exception:
+        return True
+
+
+def _hex_to_rgb01(hex_color: str) -> tuple[float, float, float]:
+    s = (hex_color or "#0369a1").lstrip("#")
+    if len(s) != 6:
+        return (0.01, 0.41, 0.63)
+    try:
+        return (
+            int(s[0:2], 16) / 255.0,
+            int(s[2:4], 16) / 255.0,
+            int(s[4:6], 16) / 255.0,
+        )
+    except ValueError:
+        return (0.01, 0.41, 0.63)
+
+
+class MacIdentityBanner:
+    """基于 AppKit NSPanel 的同进程顶部彩色身份提示条（鼠标穿透、不抢焦点、避开刘海与菜单栏）。"""
+
+    def __init__(self) -> None:
+        self._available = False
+        self._panel = None
+        self._label = None
+        self._last_text = ""
+        self._last_color = ""
+        self._visible = False
+        if sys.platform != "darwin":
+            return
+        try:
+            import AppKit  # type: ignore
+
+            self._AppKit = AppKit
+            panel = AppKit.NSPanel.alloc().initWithContentRect_styleMask_backing_defer_(
+                AppKit.NSMakeRect(400, 700, 480, 26),
+                AppKit.NSWindowStyleMaskBorderless | AppKit.NSWindowStyleMaskNonactivatingPanel,
+                AppKit.NSBackingStoreBuffered,
+                False,
+            )
+            panel.setLevel_(AppKit.NSStatusWindowLevel)
+            panel.setOpaque_(False)
+            panel.setHasShadow_(True)
+            panel.setIgnoresMouseEvents_(True)
+            panel.setHidesOnDeactivate_(False)
+            panel.setCollectionBehavior_(
+                AppKit.NSWindowCollectionBehaviorCanJoinAllSpaces
+                | AppKit.NSWindowCollectionBehaviorStationary
+                | AppKit.NSWindowCollectionBehaviorIgnoresCycle
+            )
+            content = panel.contentView()
+            content.setWantsLayer_(True)
+            content.layer().setCornerRadius_(9.0)
+
+            tf = AppKit.NSTextField.labelWithString_("")
+            tf.setAlignment_(AppKit.NSTextAlignmentCenter)
+            tf.setTextColor_(AppKit.NSColor.whiteColor())
+            tf.setFont_(AppKit.NSFont.boldSystemFontOfSize_(12.0))
+            tf.setFrame_(AppKit.NSMakeRect(10, 4, 460, 18))
+            content.addSubview_(tf)
+
+            self._panel = panel
+            self._label = tf
+            self._available = True
+        except Exception:
+            self._available = False
+
+    def show_text(self, text: str, hex_color: str) -> None:
+        if not self._available or self._panel is None or self._label is None:
+            return
+        try:
+            AppKit = self._AppKit
+            if self._visible and text == self._last_text and hex_color == self._last_color:
+                return
+            r, g, b = _hex_to_rgb01(hex_color)
+            color = AppKit.NSColor.colorWithCalibratedRed_green_blue_alpha_(r, g, b, 0.92)
+            self._panel.contentView().layer().setBackgroundColor_(color.CGColor())
+            self._label.setStringValue_(text)
+
+            width = max(340, min(680, len(text) * 11 + 56))
+            height = 26
+            screen = AppKit.NSScreen.mainScreen()
+            if screen is not None:
+                vf = screen.visibleFrame()
+                x = vf.origin.x + (vf.size.width - width) / 2.0
+                y = vf.origin.y + vf.size.height - height - 4.0
+                self._panel.setFrame_display_(AppKit.NSMakeRect(x, y, width, height), True)
+            self._label.setFrame_(AppKit.NSMakeRect(10, 4, width - 20, 18))
+            self._panel.orderFrontRegardless()
+            self._visible = True
+            self._last_text = text
+            self._last_color = hex_color
+        except Exception:
+            pass
+
+    def hide(self) -> None:
+        if not self._available or self._panel is None or not self._visible:
+            return
+        try:
+            self._panel.orderOut_(None)
+            self._visible = False
+        except Exception:
+            pass
+
+
+def main() -> None:
+    if sys.platform != "darwin":
+        print("src.mac_menubar 仅用于 macOS，Windows 请运行 python -m src.floating_dock。")
+        return
+
+    if importlib.util.find_spec("rumps") is None:
+        print("尚未安装 macOS 菜单栏组件 rumps（可执行：pip3 install rumps）。网页总控台仍可正常使用。")
+        return
+
+    if not _acquire_single_instance_lock():
+        print("macOS 顶部菜单栏已在运行，跳过重复启动。")
+        return
+
+    import rumps  # type: ignore
+
+    class ProxyMaxMenuBarApp(rumps.App):
+        def __init__(self) -> None:
+            super().__init__("⚪ PM", quit_button=None)
+            self._lock = threading.Lock()
+            self._status_data: dict = {}
+            self._fg_data: dict = {}
+            self._banner_enabled = True
+            self._banner = MacIdentityBanner()
+            self._stop_evt = threading.Event()
+            self._last_sig = ""
+
+            self.menu = [
+                rumps.MenuItem("正在连接总控服务..."),
+                None,
+                rumps.MenuItem("打开网页总控台", callback=self._on_open_dashboard),
+                rumps.MenuItem("退出菜单栏", callback=self._on_quit),
+            ]
+            threading.Thread(target=self._bg_poller, daemon=True).start()
+            self._ui_timer = rumps.Timer(self._on_tick, 0.8)
+            self._ui_timer.start()
+
+        def _bg_poller(self) -> None:
+            tick = 0
+            while not self._stop_evt.is_set():
+                try:
+                    fg = _http_get("/api/active-window", timeout=1.5)
+                    with self._lock:
+                        self._fg_data = fg
+                except Exception:
+                    with self._lock:
+                        self._fg_data = {}
+                if tick % 4 == 0:
+                    try:
+                        st = _http_get("/api/status", timeout=2.5)
+                        with self._lock:
+                            self._status_data = st
+                    except Exception:
+                        pass
+                tick += 1
+                self._stop_evt.wait(0.75)
+
+        def _on_tick(self, _sender) -> None:
+            with self._lock:
+                st = dict(self._status_data) if self._status_data else {}
+                fg = dict(self._fg_data) if self._fg_data else {}
+
+            summary = format_menubar_summary(st)
+            if self.title != summary["title"]:
+                self.title = summary["title"]
+
+            sig = json.dumps(
+                {"s": summary, "b": self._banner_enabled},
+                ensure_ascii=False,
+                sort_keys=True,
+            )
+            if sig != self._last_sig:
+                self._last_sig = sig
+                self._rebuild_menu(summary)
+
+            self._sync_banner(st, fg)
+
+        def _rebuild_menu(self, summary: dict) -> None:
+            self.menu.clear()
+            if summary["channels"]:
+                for ch in summary["channels"]:
+                    self.menu.add(rumps.MenuItem(ch["text"]))
+            else:
+                self.menu.add(rumps.MenuItem("正在等待总控服务响应..."))
+            self.menu.add(None)
+
+            for acc in summary["accounts"]:
+                aid = acc["id"]
+                item = rumps.MenuItem(
+                    acc["text"],
+                    callback=lambda _s, target_id=aid: self._on_open_account(target_id),
+                )
+                self.menu.add(item)
+
+            if summary["accounts"]:
+                self.menu.add(None)
+
+            self.menu.add(rumps.MenuItem("一键并排分开窗口", callback=self._on_separate))
+            self.menu.add(rumps.MenuItem("立即巡检通道", callback=self._on_check_now))
+            self.menu.add(rumps.MenuItem("打开网页总控台", callback=self._on_open_dashboard))
+            banner_lbl = "✓ 显示顶部彩色身份提示条" if self._banner_enabled else "  显示顶部彩色身份提示条"
+            self.menu.add(rumps.MenuItem(banner_lbl, callback=self._on_toggle_banner))
+            self.menu.add(None)
+            self.menu.add(rumps.MenuItem("退出菜单栏", callback=self._on_quit))
+
+        def _sync_banner(self, st: dict, fg: dict) -> None:
+            if not self._banner_enabled or not fg.get("active") or not fg.get("acc_id"):
+                self._banner.hide()
+                return
+            aid = fg.get("acc_id")
+            acc = next((a for a in (st.get("accounts") or []) if a.get("id") == aid), None)
+            if not acc:
+                self._banner.hide()
+                return
+            ch = (st.get("channels") or {}).get(acc.get("channel", ""), {})
+            ip_txt = ch.get("current_ip") or "离线"
+            banner_txt = f"{acc.get('flag', '')} {acc.get('name', aid)} ｜ {ch.get('label', '')} ｜ 出口 {ip_txt}"
+            self._banner.show_text(banner_txt, acc.get("badge_color") or "#0369a1")
+
+        def _run_async(self, fn) -> None:
+            threading.Thread(target=fn, daemon=True).start()
+
+        def _on_open_account(self, acc_id: str) -> None:
+            def _do():
+                try:
+                    res = _http_post(f"/api/window/{acc_id}/open")
+                    if not res.get("ok"):
+                        rumps.notification("ary-ProxyMax", "打开窗口提示", str(res.get("error") or "操作失败"))
+                except Exception as exc:
+                    rumps.notification("ary-ProxyMax", "打开窗口失败", str(exc))
+
+            self._run_async(_do)
+
+        def _on_separate(self, _sender) -> None:
+            def _do():
+                try:
+                    res = _http_post("/api/windows/separate")
+                    if not res.get("ok"):
+                        rumps.notification("ary-ProxyMax", "分屏提示", str(res.get("error") or "分屏失败"))
+                except Exception as exc:
+                    rumps.notification("ary-ProxyMax", "分屏失败", str(exc))
+
+            self._run_async(_do)
+
+        def _on_check_now(self, _sender) -> None:
+            def _do():
+                try:
+                    st = _http_post("/api/check-now", timeout=15.0)
+                    with self._lock:
+                        self._status_data = st
+                except Exception:
+                    pass
+
+            self._run_async(_do)
+
+        def _on_open_dashboard(self, _sender) -> None:
+            webbrowser.open(BASE_URL)
+
+        def _on_toggle_banner(self, _sender) -> None:
+            self._banner_enabled = not self._banner_enabled
+            if not self._banner_enabled:
+                self._banner.hide()
+            self._last_sig = ""
+
+        def _on_quit(self, _sender) -> None:
+            self._stop_evt.set()
+            self._banner.hide()
+            rumps.quit_application()
+
+    ProxyMaxMenuBarApp().run()
+
+
+if __name__ == "__main__":
+    main()
