@@ -34,12 +34,45 @@
 
   /* 顶栏 */
   .topbar {
-    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
-    gap: 14px; padding: 16px 20px; border-radius: 16px;
+    display: flex; align-items: stretch; justify-content: space-between;
+    gap: 16px; padding: 16px 20px; border-radius: 16px;
     background: rgba(18, 26, 43, 0.9); border: 1px solid var(--border);
     backdrop-filter: blur(12px); margin-bottom: 18px;
   }
-  .brand { display: flex; align-items: center; gap: 14px; }
+  .topbar-main {
+    flex: 1; min-width: 0; display: flex; flex-direction: column;
+    justify-content: space-between; gap: 12px;
+  }
+  .topbar-release {
+    width: 330px; flex-shrink: 0; display: flex; flex-direction: column; justify-content: space-between;
+    gap: 6px; padding: 10px 12px; border-radius: 12px;
+    background: rgba(11, 16, 27, 0.58); border: 1px solid var(--border);
+  }
+  .topbar-release.has-update {
+    border-color: rgba(56, 189, 248, 0.55);
+    background: rgba(14, 116, 144, 0.16);
+  }
+  .tr-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  }
+  .tr-title {
+    font-size: 12px; font-weight: 700; color: #e2e8f0;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .tr-acts { display: flex; align-items: center; gap: 5px; flex-shrink: 0; }
+  .tr-body {
+    font-size: 11px; color: var(--muted); line-height: 1.45;
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+    overflow: hidden; word-break: break-word;
+  }
+  .tr-meta {
+    font-size: 11px; color: #64748b; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  }
+  @media (max-width: 1020px) {
+    .topbar { flex-direction: column; }
+    .topbar-release { width: 100%; }
+  }
+  .brand { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
   .brand h1 { margin: 0; font-size: 20px; font-weight: 700; letter-spacing: 0.3px; }
   .pill {
     display: inline-flex; align-items: center; gap: 7px;
@@ -332,23 +365,39 @@
 <body>
 <div class="wrap">
   <div class="topbar">
-    <div class="brand">
-      <h1>ary-ProxyMax 总控台</h1>
-      <span id="ver-badge" class="ver-badge" onclick="checkUpdateNow()" title="点击检查最新版本">v1.2.3</span>
-      <span id="overall-pill" class="pill ok"><span class="dot"></span><span id="overall-text">检查中...</span></span>
-      <div class="view-tabs">
-        <button id="vtab-dashboard" class="view-tab active" onclick="switchMainView('dashboard')">总控看板</button>
-        <button id="vtab-clash" class="view-tab" onclick="switchMainView('clash')">节点与端口（简易 Clash）</button>
+    <div class="topbar-main">
+      <div class="brand">
+        <h1>ary-ProxyMax 总控台</h1>
+        <span id="ver-badge" class="ver-badge" onclick="checkUpdateNow()" title="点击检查最新版本">v1.2.4</span>
+        <span id="overall-pill" class="pill ok"><span class="dot"></span><span id="overall-text">检查中...</span></span>
+        <div class="view-tabs">
+          <button id="vtab-dashboard" class="view-tab active" onclick="switchMainView('dashboard')">总控看板</button>
+          <button id="vtab-clash" class="view-tab" onclick="switchMainView('clash')">节点与端口（简易 Clash）</button>
+        </div>
+      </div>
+      <div class="actions">
+        <span class="sub-meta" id="daily-meta">日常通道：检测中</span>
+        <span class="sub-meta" id="checked-meta">最近巡检：--</span>
+        <button id="btn-update" onclick="checkUpdateNow()">检查更新</button>
+        <button id="btn-check" onclick="checkNow()">立即巡检</button>
+        <button onclick="separateWindows()">一键分开窗口</button>
+        <button id="btn-dock" onclick="showDock()">唤醒悬浮条</button>
+        <button id="btn-sync" class="primary" onclick="syncSubscription()">同步最新订阅节点</button>
       </div>
     </div>
-    <div class="actions">
-      <span class="sub-meta" id="daily-meta">日常通道：检测中</span>
-      <span class="sub-meta" id="checked-meta">最近巡检：--</span>
-      <button id="btn-update" onclick="checkUpdateNow()">检查更新</button>
-      <button id="btn-check" onclick="checkNow()">立即巡检</button>
-      <button onclick="separateWindows()">一键分开窗口</button>
-      <button id="btn-dock" onclick="showDock()">唤醒悬浮条</button>
-      <button id="btn-sync" class="primary" onclick="syncSubscription()">同步最新订阅节点</button>
+    <div id="topbar-release" class="topbar-release">
+      <div class="tr-head">
+        <span id="tr-title" class="tr-title">版本更新说明</span>
+        <div class="tr-acts">
+          <button class="mini-btn" onclick="openReleaseNotesModal()">全文</button>
+          <button class="mini-btn" id="tr-gh-btn" onclick="openReleaseUrl()">GitHub</button>
+        </div>
+      </div>
+      <div id="tr-body" class="tr-body">当前版本 v1.2.4，点击「检查更新」或「全文」查看详细更新说明。</div>
+      <div class="tr-meta">
+        <span id="tr-meta-txt">当前 v1.2.4</span>
+        <button id="tr-copy-btn" class="mini-btn" style="display:none;" onclick="copyGitPullCmd()">复制 git pull</button>
+      </div>
     </div>
   </div>
 
@@ -868,8 +917,8 @@
 </div>
 
 <!-- 版本更新说明弹层（纯文本渲染防注入） -->
-<div id="release-notes-modal" class="modal-bg">
-  <div class="modal" style="width:520px;">
+<div id="release-notes-modal" class="modal-mask" onclick="if(event.target===this)closeReleaseNotesModal()">
+  <div class="modal" style="max-width:520px;">
     <h3 id="rn-title">版本更新说明</h3>
     <div id="rn-meta" class="sub-meta" style="margin-bottom:10px;"></div>
     <pre id="rn-body" style="max-height:260px;overflow-y:auto;background:rgba(15,23,42,0.8);border:1px solid var(--border);border-radius:8px;padding:12px;font-size:12px;line-height:1.55;white-space:pre-wrap;word-break:break-word;margin:0 0 10px;"></pre>
@@ -948,9 +997,10 @@ function render() {
   document.getElementById("checked-meta").textContent =
     `最近巡检：${state.last_checked_at || "--"}`;
 
-  // 版本徽章与更新提醒横幅
-  const curVer = state.version || "1.2.3";
+  // 版本徽章、顶栏右侧更新说明卡与更新提醒横幅
+  const curVer = state.version || "1.2.4";
   const upd = state.update_info || {};
+  currentReleaseUrl = upd.release_url || "https://github.com/AllenHel/ary-ProxyMax/releases";
   const verBadge = document.getElementById("ver-badge");
   if (verBadge) {
     if (upd.has_update && upd.latest_version) {
@@ -960,6 +1010,29 @@ function render() {
       verBadge.textContent = `v${curVer}`;
       verBadge.classList.remove("has-update");
     }
+  }
+
+  const trBox = document.getElementById("topbar-release");
+  const trTitle = document.getElementById("tr-title");
+  const trBody = document.getElementById("tr-body");
+  const trMeta = document.getElementById("tr-meta-txt");
+  const trCopy = document.getElementById("tr-copy-btn");
+  if (trBox && trTitle && trBody && trMeta) {
+    if (upd.has_update && upd.latest_version) {
+      trBox.classList.add("has-update");
+      trTitle.textContent = `🚀 发现新版本 v${upd.latest_version}`;
+      if (trCopy) trCopy.style.display = "inline-block";
+    } else {
+      trBox.classList.remove("has-update");
+      trTitle.textContent = `版本更新说明 · v${curVer}`;
+      if (trCopy) trCopy.style.display = "none";
+    }
+    const cleanNotes = String(upd.release_notes || "")
+      .replace(/[#*`>]+/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    trBody.textContent = cleanNotes || "当前已是最新版本，点击「检查更新」或「全文」可查看版本发行说明。";
+    trMeta.textContent = upd.checked_at ? `最近检查：${upd.checked_at}` : `当前版本：v${curVer}`;
   }
 
   const bannerNodes = [];
@@ -2443,7 +2516,7 @@ function openReleaseNotesModal() {
     ? `发现新版本 v${upd.latest_version}`
     : "版本更新说明";
   document.getElementById("rn-meta").textContent =
-    `当前版本：v${(state && state.version) || "1.2.3"} · 检查时间：${upd.checked_at || "--"}`;
+    `当前版本：v${(state && state.version) || "1.2.4"} · 检查时间：${upd.checked_at || "--"}`;
   document.getElementById("rn-body").textContent =
     (upd.release_notes || "").trim() || "暂无详细更新说明，可前往 GitHub Releases 页面查看完整发布记录。";
   document.getElementById("release-notes-modal").classList.add("show");
@@ -2485,7 +2558,7 @@ async function checkUpdateNow() {
     } else if (res.has_update) {
       showToast(`发现新版本 v${res.latest_version}，点击顶部横幅前往更新`);
     } else {
-      showToast(`当前已是最新版本（v${res.current_version || "1.2.3"}）`);
+      showToast(`当前已是最新版本（v${res.current_version || "1.2.4"}）`);
     }
   } catch (e) {
     showToast("检查更新失败：" + e.message);

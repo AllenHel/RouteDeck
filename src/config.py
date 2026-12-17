@@ -25,7 +25,7 @@ EXAMPLE_CONFIG_FILE = BASE_DIR / "config.example.json"
 STATE_FILE = BASE_DIR / "state.json"
 LOG_FILE = LOGS_DIR / "guard.log"
 
-APP_VERSION = "1.2.3"
+APP_VERSION = "1.2.4"
 GITHUB_REPO = "AllenHel/ary-ProxyMax"
 GITHUB_RELEASES_URL = f"https://github.com/{GITHUB_REPO}/releases"
 UPDATE_CHECK_TTL_SEC = 6 * 3600
@@ -323,3 +323,36 @@ def compute_drawer_badge_rect(
     # Windows 最大化窗口 top 通常为 -8px 隐形边框，向下 14px 正好与 Gemini 药丸按钮垂直齐平
     y = max(6, top + 14) if (platform_name != "macos" and top < 0) else max(4, top + 7)
     return int(x), int(y), int(w), int(h)
+
+
+def compute_dock_rect(
+    anchor_x: int,
+    anchor_y: int,
+    expanded: bool,
+    screen_w: int,
+    screen_h: int,
+    collapsed_w: int = 32,
+    collapsed_h: int = 138,
+    expanded_w: int = 314,
+    expanded_h: int = 320,
+    margin: int = 4,
+) -> tuple[int, int, int, int]:
+    """计算可自由拖动悬浮窗在收起/展开态的屏幕坐标 (x, y, w, h)，自动防越界并向屏幕内侧展开。"""
+    sw = max(320, int(screen_w))
+    sh = max(240, int(screen_h))
+    cw = max(24, int(collapsed_w))
+    ch = max(60, int(collapsed_h))
+    ew = min(max(200, int(expanded_w)), sw - 12)
+    eh = min(max(180, int(expanded_h)), sh - 12)
+    m = max(0, int(margin))
+
+    cx = max(m, min(int(anchor_x), max(m, sw - cw - m)))
+    cy = max(m, min(int(anchor_y), max(m, sh - ch - m)))
+    if not expanded:
+        return cx, cy, cw, ch
+
+    is_right = (cx + cw / 2.0) >= (sw / 2.0)
+    raw_ex = (cx + cw - ew) if is_right else cx
+    ex = max(6, min(raw_ex, max(6, sw - ew - 6)))
+    ey = max(6, min(cy, max(6, sh - eh - 6)))
+    return int(ex), int(ey), int(ew), int(eh)

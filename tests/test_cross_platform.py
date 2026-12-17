@@ -225,6 +225,53 @@ class TestMacMenubarAndScripts(unittest.TestCase):
         self.assertIn("listening_proxy_ports", data)
         self.assertIn("rumps_installed", data)
 
+    def test_compute_dock_rect_click_expand_and_clamp(self):
+        # 靠右拖动锚点：收起态回落原位，展开态向左侧屏幕内展开且不越界
+        cx, cy, cw, ch = cfg_mod.compute_dock_rect(
+            1880, 260, expanded=False, screen_w=1920, screen_h=1080
+        )
+        ex, ey, ew, eh = cfg_mod.compute_dock_rect(
+            1880, 260, expanded=True, screen_w=1920, screen_h=1080, expanded_w=314, expanded_h=340
+        )
+        self.assertEqual((cx, cy, cw, ch), (1880, 260, 32, 138))
+        self.assertEqual((ew, eh), (314, 340))
+        self.assertEqual(ex, 1880 + 32 - 314)
+        self.assertEqual(ey, 260)
+
+        # 靠左拖动锚点：展开态保持左边缘向外展开
+        lx, ly, lw, lh = cfg_mod.compute_dock_rect(
+            40, 120, expanded=True, screen_w=1920, screen_h=1080, expanded_w=314, expanded_h=340
+        )
+        self.assertEqual((lx, ly, lw, lh), (40, 120, 314, 340))
+
+        # 极端贴底/贴边：展开时自动钳制在屏幕内部，不越出底部和左右边界
+        bx, by, bw, bh = cfg_mod.compute_dock_rect(
+            1910, 1020, expanded=True, screen_w=1920, screen_h=1080, expanded_w=314, expanded_h=340
+        )
+        self.assertGreaterEqual(bx, 6)
+        self.assertLessEqual(bx + bw, 1920 - 6)
+        self.assertGreaterEqual(by, 6)
+        self.assertLessEqual(by + bh, 1080 - 6)
+
+    def test_dashboard_release_notes_in_topbar_and_modal_hidden(self):
+        html = (ROOT / "src" / "static" / "index.html").read_text(encoding="utf-8")
+        self.assertIn('id="topbar-release"', html)
+        self.assertIn('id="release-notes-modal" class="modal-mask"', html)
+        self.assertNotIn('class="modal-bg"', html)
+        topbar_pos = html.find('<div class="topbar">')
+        banners_pos = html.find('<div id="banners"')
+        rel_pos = html.find('id="topbar-release"')
+        self.assertGreater(topbar_pos, 0)
+        self.assertGreater(banners_pos, rel_pos)
+        self.assertGreater(rel_pos, topbar_pos)
+
+    def test_floating_dock_collapsed_text_complete_and_no_hover_expand(self):
+        dock_src = (ROOT / "src" / "floating_dock.py").read_text(encoding="utf-8")
+        self.assertIn('("代", "理", "总", "控")', dock_src)
+        self.assertIn("COLLAPSED_H = 138", dock_src)
+        self.assertNotIn("_pointer_watch_tick", dock_src)
+        self.assertNotIn("_auto_collapse_after_boot", dock_src)
+
 
 if __name__ == "__main__":
     unittest.main()
