@@ -29,7 +29,7 @@ is_port_open() {
 
 is_panel_healthy() {
   local port="$1"
-  "$PY" -c "import json,sys,urllib.request; o=urllib.request.build_opener(urllib.request.ProxyHandler({})); d=json.loads(o.open(f'http://127.0.0.1:{int(sys.argv[1])}/api/health', timeout=1.5).read().decode('utf-8')); sys.exit(0 if d.get('ok') and d.get('service')=='ary-ProxyMax' else 1)" "$port" >/dev/null 2>&1
+  "$PY" -c "import json,sys,urllib.request; o=urllib.request.build_opener(urllib.request.ProxyHandler({})); d=json.loads(o.open(f'http://127.0.0.1:{int(sys.argv[1])}/api/health', timeout=1.5).read().decode('utf-8')); sys.exit(0 if d.get('ok') and d.get('service') in ('RouteDeck', 'ary-ProxyMax') else 1)" "$port" >/dev/null 2>&1
 }
 
 META_OUTPUT="$(cd "$ROOT_DIR" && "$PY" - <<'PY'
@@ -76,7 +76,7 @@ fi
 SERVER_LOG="$LOG_DIR/server_startup.log"
 if is_port_open "$PANEL_PORT"; then
   if ! is_panel_healthy "$PANEL_PORT"; then
-    echo "错误：端口 ${PANEL_PORT} 已被其他程序占用（非 ary-ProxyMax），请在 config.local.json 修改 panel.port 或关闭占用程序。"
+    echo "错误：端口 ${PANEL_PORT} 已被其他程序占用（非 RouteDeck），请在 config.local.json 修改 panel.port 或关闭占用程序。"
     exit 1
   fi
 else
@@ -102,8 +102,8 @@ if "$PY" -c "import importlib.util, sys; sys.exit(0 if importlib.util.find_spec(
   if ! pgrep -f 'src\.mac_menubar' >/dev/null 2>&1; then
     (cd "$ROOT_DIR" && nohup "$PY" -m src.mac_menubar >>"$LOG_DIR/menubar_startup.log" 2>&1 &)
   fi
-  echo "ary-ProxyMax 已启动：总控台 http://127.0.0.1:${PANEL_PORT} ，顶部菜单栏状态图标已就绪。"
+  echo "RouteDeck 已启动：总控台 http://127.0.0.1:${PANEL_PORT} ，顶部菜单栏状态图标已就绪。"
 else
-  echo "ary-ProxyMax 后台与总控台已启动：http://127.0.0.1:${PANEL_PORT}"
+  echo "RouteDeck 后台与总控台已启动：http://127.0.0.1:${PANEL_PORT}"
   echo "提示：如需屏幕右上角原生菜单栏图标，建议运行：bash scripts/install_mac.sh"
 fi

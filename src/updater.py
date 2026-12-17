@@ -78,7 +78,7 @@ def _build_opener(channels: dict | None = None) -> urllib.request.OpenerDirector
 def _default_fetch_json(url: str, current_version: str) -> object:
     headers = {
         "Accept": "application/vnd.github+json",
-        "User-Agent": f"ary-ProxyMax/{current_version}",
+        "User-Agent": f"RouteDeck/{current_version}",
     }
     req = urllib.request.Request(url, headers=headers, method="GET")
     opener = _build_opener()

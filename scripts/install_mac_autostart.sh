@@ -4,14 +4,19 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 PLIST_DIR="$HOME/Library/LaunchAgents"
-PLIST_PATH="$PLIST_DIR/com.aryproxymax.agent.plist"
+PLIST_PATH="$PLIST_DIR/com.routedeck.agent.plist"
+LEGACY_PLIST_PATH="$PLIST_DIR/com.aryproxymax.agent.plist"
 
 if [[ "${1:-}" == "--uninstall" ]]; then
   launchctl unload "$PLIST_PATH" >/dev/null 2>&1 || true
-  rm -f "$PLIST_PATH"
-  echo "已卸载 ary-ProxyMax macOS 开机自启配置：$PLIST_PATH"
+  launchctl unload "$LEGACY_PLIST_PATH" >/dev/null 2>&1 || true
+  rm -f "$PLIST_PATH" "$LEGACY_PLIST_PATH"
+  echo "已卸载 RouteDeck macOS 开机自启配置：$PLIST_PATH"
   exit 0
 fi
+
+launchctl unload "$LEGACY_PLIST_PATH" >/dev/null 2>&1 || true
+rm -f "$LEGACY_PLIST_PATH"
 
 mkdir -p "$PLIST_DIR" "$ROOT_DIR/logs"
 
@@ -21,7 +26,7 @@ cat > "$PLIST_PATH" <<EOF
 <plist version="1.0">
 <dict>
   <key>Label</key>
-  <string>com.aryproxymax.agent</string>
+  <string>com.routedeck.agent</string>
   <key>EnvironmentVariables</key>
   <dict>
     <key>PATH</key>

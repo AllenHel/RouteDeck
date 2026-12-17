@@ -27,5 +27,5 @@ exitCode = sh.Run("powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyl
 If exitCode = 0 Then
   sh.Run "http://127.0.0.1:" & panelPort, 1, False
 Else
-  MsgBox "ary-ProxyMax 启动失败，请查看 logs\server_startup.log 或运行 scripts\install_win.ps1 检查环境。", 16, "ary-ProxyMax 启动提示"
+  MsgBox "RouteDeck 启动失败，请查看 logs\server_startup.log 或运行 scripts\install_win.ps1 检查环境。", 16, "RouteDeck 启动提示"
 End If

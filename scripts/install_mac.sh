@@ -5,7 +5,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 cd "$ROOT_DIR"
 
-echo "=== ary-ProxyMax macOS 环境自检与安装 ==="
+echo "=== RouteDeck macOS 环境自检与安装 ==="
 
 if ! command -v python3 >/dev/null 2>&1; then
   echo "[失败] 未检测到 python3，请先执行 brew install python 或从 python.org 安装 3.11+。"

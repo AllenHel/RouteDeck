@@ -1,4 +1,4 @@
-﻿# ary-ProxyMax · 通用幂等启动脚本（基于 config.local.json 或 config.example.json 自动探测路径与通道）
+﻿# RouteDeck · 通用幂等启动脚本（基于 config.local.json 或 config.example.json 自动探测路径与通道）
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $logsDir = Join-Path $root 'logs'
@@ -59,7 +59,7 @@ function Test-PortListening($port) {
 function Test-PanelHealth($port) {
   try {
     $res = Invoke-RestMethod -Uri ("http://127.0.0.1:{0}/api/health" -f $port) -TimeoutSec 2 -ErrorAction Stop
-    return ($res.ok -eq $true -and $res.service -eq 'ary-ProxyMax')
+    return ($res.ok -eq $true -and ($res.service -eq 'RouteDeck' -or $res.service -eq 'ary-ProxyMax'))
   } catch {
     return $false
   }
@@ -111,7 +111,7 @@ $panelPort = if ($cfg.panel -and $cfg.panel.port) { [int]$cfg.panel.port } else 
 $serverLog = Join-Path $logsDir 'server_startup.log'
 if (Test-PortListening $panelPort) {
   if (-not (Test-PanelHealth $panelPort)) {
-    Write-Error "端口 $panelPort 已被其他程序占用（非 ary-ProxyMax 服务），请在 config.local.json 修改 panel.port 或释放该端口。"
+    Write-Error "端口 $panelPort 已被其他程序占用（非 RouteDeck 服务），请在 config.local.json 修改 panel.port 或释放该端口。"
     exit 1
   }
 } else {
