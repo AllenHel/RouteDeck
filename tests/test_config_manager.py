@@ -873,24 +873,30 @@ class TestUpdater(unittest.TestCase):
             self.assertGreaterEqual(r_auto["channel"]["port"], 7893)
 
     def test_drawer_badge_geometry_windows_and_macos(self):
-        # Windows：贴在右上角问问 Gemini 左侧，展开时右锚点固定并向左拉开
+        # Windows 非最大化窗口：贴在右上角问问 Gemini 左侧，展开时右锚点固定并向左拉开
         win_rect = [100, 50, 1300, 850]
         cx, cy, cw, ch = config.compute_drawer_badge_rect(
-            win_rect, expanded=False, expanded_w=260, platform_name="windows", right_reserve=238, collapsed_w=18, height=26
+            win_rect, expanded=False, expanded_w=260, platform_name="windows", right_reserve=280, collapsed_w=14, height=28
         )
         ex, ey, ew, eh = config.compute_drawer_badge_rect(
-            win_rect, expanded=True, expanded_w=260, platform_name="windows", right_reserve=238, collapsed_w=18, height=26
+            win_rect, expanded=True, expanded_w=260, platform_name="windows", right_reserve=280, collapsed_w=14, height=28
         )
-        self.assertEqual((cw, ch), (18, 26))
-        self.assertEqual((ew, eh), (260, 26))
+        self.assertEqual((cw, ch), (14, 28))
+        self.assertEqual((ew, eh), (260, 28))
+        self.assertEqual(cy, 57)
         self.assertEqual(cy, ey)
-        # 收起与展开右边缘完全对齐（纯粹向左拉开）
         self.assertEqual(cx + cw, ex + ew)
-        self.assertEqual(cx + cw, 1300 - 238)
+        self.assertEqual(cx + cw, 1300 - 280)
+
+        # Windows 最大化窗口 (top=-8, right=2568)：精准贴合 Gemini 左侧 [2274, 6, 14, 28]
+        mx, my, mw, mh = config.compute_drawer_badge_rect(
+            [-8, -8, 2568, 1448], expanded=False, expanded_w=260, platform_name="windows"
+        )
+        self.assertEqual((mx, my, mw, mh), (2274, 6, 14, 28))
 
         # 窄窗口边界不越界到窗口左侧之外
         nx, _ny, nw, _nh = config.compute_drawer_badge_rect(
-            [100, 50, 420, 450], expanded=True, expanded_w=300, platform_name="windows", right_reserve=238, collapsed_w=18, height=26
+            [100, 50, 420, 450], expanded=True, expanded_w=300, platform_name="windows", right_reserve=280, collapsed_w=14, height=28
         )
         self.assertGreaterEqual(nx, 116)
         self.assertLessEqual(nx + nw, 420 - 16)

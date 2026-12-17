@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""屏幕边缘半透明圆角悬浮总控面板 + 贴近 Chrome 顶部按钮的伸缩隐藏身份竖条。"""
+"""屏幕边缘半透明 DWM 圆角悬浮总控面板 + 紧贴 Chrome「问问 Gemini」左侧的伸缩隐藏身份竖条。"""
 
 import ctypes
 import json
@@ -11,24 +11,26 @@ import urllib.error
 import urllib.request
 import webbrowser
 
+from PIL import Image, ImageDraw, ImageTk
+
 from .config import PANEL_HOST, PANEL_PORT, compute_drawer_badge_rect
 
 API_BASE = f"http://{PANEL_HOST}:{PANEL_PORT}"
 _DIRECT_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 _MUTEX_HANDLE = None
 
-COLLAPSED_W = 30
-COLLAPSED_H = 128
+COLLAPSED_W = 28
+COLLAPSED_H = 118
 EXPANDED_W = 314
 
-ALPHA_COLLAPSED = 0.80
-ALPHA_EXPANDED = 0.90
-ALPHA_BADGE_COLLAPSED = 0.86
-ALPHA_BADGE_EXPANDED = 0.93
+ALPHA_COLLAPSED = 0.86
+ALPHA_EXPANDED = 0.92
+ALPHA_BADGE_COLLAPSED = 0.90
+ALPHA_BADGE_EXPANDED = 0.95
 
-BADGE_COLLAPSED_W = 18
-BADGE_HEIGHT = 26
-BADGE_DEFAULT_RESERVE = 238
+BADGE_COLLAPSED_W = 14
+BADGE_HEIGHT = 28
+BADGE_DEFAULT_RESERVE = 280
 
 HWND_TOPMOST = -1
 SWP_NOSIZE = 0x0001
@@ -40,10 +42,17 @@ WS_EX_TOOLWINDOW = 0x00000080
 WS_EX_LAYERED = 0x00080000
 WS_EX_NOACTIVATE = 0x08000000
 
+# Windows 11 DWM 圆角与边框属性
+DWMWA_WINDOW_CORNER_PREFERENCE = 33
+DWMWA_BORDER_COLOR = 34
+DWMWCP_ROUND = 2
+DWMWCP_ROUNDSMALL = 3
+DWMWA_COLOR_NONE = 0xFFFFFFFE
+
 COLORS = {
-    "bg": "#0b1220",
-    "card": "#141e33",
-    "card_border": "#263652",
+    "bg": "#0f172a",
+    "card": "#17233a",
+    "card_border": "#2a3b58",
     "border": "#334155",
     "text": "#f1f5f9",
     "muted": "#94a3b8",
@@ -51,13 +60,16 @@ COLORS = {
     "warning": "#f59e0b",
     "alert": "#ef4444",
     "alert_dim": "#7f1d1d",
-    "btn": "#1c2a44",
-    "btn_hover": "#283b5f",
+    "btn": "#1f2e4a",
+    "btn_hover": "#2c4166",
     "btn_primary": "#0284c7",
     "btn_primary_hover": "#0ea5e9",
     "btn_danger": "#3b1822",
     "btn_danger_hover": "#5b2131",
 }
+
+_AA_IMAGE_CACHE: dict[tuple, ImageTk.PhotoImage] = {}
+_RESAMPLE_LANCZOS = getattr(getattr(Image, "Resampling", Image), "LANCZOS", Image.BICUBIC)
 
 
 def _enable_dpi_awareness() -> None:
@@ -81,45 +93,134 @@ def _acquire_single_instance_mutex(name: str = "Global\\AryProxyMaxDock") -> boo
         return True
 
 
-def _apply_round_window_region(win: tk.Misc, width: int, height: int, radius: int) -> None:
-    """为无边框窗口应用 Win32 真圆角裁切。"""
+def _hex_to_rgba(hex_color: str, alpha: int = 255) -> tuple[int, int, int, int]:
+    s = (hex_color or "#0f172a").strip().lstrip("#")
+    if len(s) == 3:
+        s = "".join(c * 2 for c in s)
+    if len(s) != 6:
+        return (15, 23, 42, alpha)
+    return (int(s[0:2], 16), int(s[2:4], 16), int(s[4:6], 16), alpha)
+
+
+def _hex_to_colorref(hex_color: str) -> int:
+    r, g, b, _ = _hex_to_rgba(hex_color)
+    return (b << 16) | (g << 8) | r
+
+
+def _get_toplevel_hwnd(win: tk.Misc) -> tuple[int, bool]:
+    """返回窗口真正的外层 Win32 HWND 以及是否已挂载外层父容器。"""
+    wid = int(win.winfo_id())
+    parent = int(ctypes.windll.user32.GetParent(wid) or 0)
+    return (parent if parent else wid), bool(parent)
+
+
+def _apply_dwm_round_style(
+    win: tk.Misc,
+    corner_pref: int = DWMWCP_ROUND,
+    border_color: str | int | None = None,
+) -> None:
+    """启用 Windows 11 原生 DWM 抗锯齿圆角与柔和边框（彻底消除 1-bit 锯齿缺角）。"""
     if sys.platform != "win32":
         return
     try:
-        wid = win.winfo_id()
-        hwnd = ctypes.windll.user32.GetParent(wid) or wid
-        w = max(8, int(width))
-        h = max(8, int(height))
-        dia = max(2, min(w, h, int(radius) * 2))
-        hrgn = ctypes.windll.gdi32.CreateRoundRectRgn(0, 0, w + 1, h + 1, dia, dia)
-        if hrgn:
-            res = ctypes.windll.user32.SetWindowRgn(hwnd, hrgn, True)
-            if not res:
-                ctypes.windll.gdi32.DeleteObject(hrgn)
+        win.update_idletasks()
+        hwnd, _ = _get_toplevel_hwnd(win)
+        dwm = ctypes.windll.dwmapi
+        pref_val = ctypes.c_int(int(corner_pref))
+        dwm.DwmSetWindowAttribute(
+            hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, ctypes.byref(pref_val), ctypes.sizeof(pref_val)
+        )
+        if border_color is not None:
+            col_val = (
+                int(border_color)
+                if isinstance(border_color, int)
+                else _hex_to_colorref(border_color)
+            )
+            c_col = ctypes.c_uint32(col_val)
+            dwm.DwmSetWindowAttribute(
+                hwnd, DWMWA_BORDER_COLOR, ctypes.byref(c_col), ctypes.sizeof(c_col)
+            )
     except Exception:
         pass
 
 
-def _round_rect_points(x1: float, y1: float, x2: float, y2: float, r: float) -> list[float]:
-    r = max(0.0, min(r, (x2 - x1) / 2.0, (y2 - y1) / 2.0))
-    return [
-        x1 + r, y1,
-        x2 - r, y1,
-        x2, y1,
-        x2, y1 + r,
-        x2, y2 - r,
-        x2, y2,
-        x2 - r, y2,
-        x1 + r, y2,
-        x1, y2,
-        x1, y2 - r,
-        x1, y1 + r,
-        x1, y1,
-    ]
+def _render_aa_rounded_rect(
+    w: int,
+    h: int,
+    radius: int,
+    bg_parent: str,
+    fill: str,
+    border: str = "",
+    border_w: int = 1,
+    scale: int = 4,
+) -> ImageTk.PhotoImage:
+    """使用 Pillow 4x 超采样生成丝滑抗锯齿圆角底图。"""
+    iw = max(8, int(w))
+    ih = max(8, int(h))
+    r = max(1, min(int(radius), iw // 2, ih // 2))
+    key = ("rect", iw, ih, r, bg_parent, fill, border, int(border_w))
+    cached = _AA_IMAGE_CACHE.get(key)
+    if cached is not None:
+        return cached
+
+    s = max(2, int(scale))
+    img = Image.new("RGBA", (iw * s, ih * s), _hex_to_rgba(bg_parent, 255))
+    draw = ImageDraw.Draw(img)
+    outline_rgba = _hex_to_rgba(border, 255) if border else None
+    bw = max(1, int(border_w) * s) if border else 0
+    draw.rounded_rectangle(
+        [0, 0, iw * s - 1, ih * s - 1],
+        radius=r * s,
+        fill=_hex_to_rgba(fill, 255),
+        outline=outline_rgba,
+        width=bw,
+    )
+    resized = img.resize((iw, ih), _RESAMPLE_LANCZOS)
+    photo = ImageTk.PhotoImage(resized)
+    if len(_AA_IMAGE_CACHE) > 256:
+        _AA_IMAGE_CACHE.clear()
+    _AA_IMAGE_CACHE[key] = photo
+    return photo
+
+
+def _render_aa_status_dot(
+    size: int,
+    bg_parent: str,
+    dot_color: str,
+    glow_alpha: int = 68,
+    scale: int = 4,
+) -> ImageTk.PhotoImage:
+    """使用 Pillow 4x 超采样绘制带柔和微光晕的状态灯珠。"""
+    sz = max(12, int(size))
+    key = ("dot", sz, bg_parent, dot_color, glow_alpha)
+    cached = _AA_IMAGE_CACHE.get(key)
+    if cached is not None:
+        return cached
+
+    s = max(2, int(scale))
+    img = Image.new("RGBA", (sz * s, sz * s), _hex_to_rgba(bg_parent, 255))
+    overlay = Image.new("RGBA", (sz * s, sz * s), (0, 0, 0, 0))
+    odraw = ImageDraw.Draw(overlay)
+    pad_outer = 1 * s
+    odraw.ellipse(
+        [pad_outer, pad_outer, sz * s - pad_outer - 1, sz * s - pad_outer - 1],
+        fill=_hex_to_rgba(dot_color, glow_alpha),
+    )
+    pad_inner = max(3, sz // 4) * s
+    odraw.ellipse(
+        [pad_inner, pad_inner, sz * s - pad_inner - 1, sz * s - pad_inner - 1],
+        fill=_hex_to_rgba(dot_color, 255),
+    )
+    composed = Image.alpha_composite(img, overlay).resize((sz, sz), _RESAMPLE_LANCZOS)
+    photo = ImageTk.PhotoImage(composed)
+    if len(_AA_IMAGE_CACHE) > 256:
+        _AA_IMAGE_CACHE.clear()
+    _AA_IMAGE_CACHE[key] = photo
+    return photo
 
 
 class RoundButton(tk.Canvas):
-    """平滑圆角画布按钮，支持悬停高亮与动态文字/配色更新。"""
+    """4x 超采样抗锯齿圆角画布按钮，支持悬停高亮与动态更新。"""
 
     def __init__(
         self,
@@ -147,6 +248,7 @@ class RoundButton(tk.Canvas):
         )
         self._text = text
         self._command = command
+        self._bg_parent = bg_parent
         self._fill = fill
         self._hover_fill = hover_fill
         self._fg = fg
@@ -155,6 +257,7 @@ class RoundButton(tk.Canvas):
         self._font = font
         self._hovered = False
         self._pressed = False
+        self._photo_ref = None
 
         self.bind("<Configure>", lambda _e: self._redraw())
         self.bind("<Enter>", self._on_enter)
@@ -211,13 +314,15 @@ class RoundButton(tk.Canvas):
     config = configure
 
     def _redraw(self) -> None:
-        w = max(self.winfo_width(), int(self["width"]) if str(self["width"]).isdigit() else 20)
-        h = max(self.winfo_height(), int(self["height"]) if str(self["height"]).isdigit() else 20)
+        w = max(self.winfo_width(), int(self["width"]) if str(self["width"]).isdigit() else 24)
+        h = max(self.winfo_height(), int(self["height"]) if str(self["height"]).isdigit() else 24)
         self.delete("all")
         fill_col = self._hover_fill if (self._hovered or self._pressed) else self._fill
-        outline_col = self._border or fill_col
-        pts = _round_rect_points(1, 1, w - 1, h - 1, self._radius)
-        self.create_polygon(pts, smooth=True, fill=fill_col, outline=outline_col, width=1)
+        photo = _render_aa_rounded_rect(
+            w, h, self._radius, self._bg_parent, fill_col, border=self._border, border_w=1
+        )
+        self._photo_ref = photo
+        self.create_image(0, 0, image=photo, anchor="nw")
         self.create_text(
             w / 2.0,
             h / 2.0,
@@ -237,7 +342,7 @@ def _make_round_card(
     padx: int = 10,
     pady: int = 7,
 ) -> tuple[tk.Canvas, tk.Frame]:
-    """创建带平滑圆角底板与微边框的分区卡片容器。"""
+    """创建带 4x 超采样平滑圆角底板的分区卡片容器。"""
     canvas = tk.Canvas(parent, bg=parent_bg, highlightthickness=0, bd=0)
     inner = tk.Frame(canvas, bg=fill)
     win_id = canvas.create_window(padx, pady, window=inner, anchor="nw")
@@ -250,8 +355,9 @@ def _make_round_card(
             canvas.configure(height=ih)
         canvas.itemconfigure(win_id, width=max(20, cw - padx * 2))
         canvas.delete("card_bg")
-        pts = _round_rect_points(1, 1, cw - 1, ih - 1, radius)
-        canvas.create_polygon(pts, smooth=True, fill=fill, outline=border, width=1, tags="card_bg")
+        photo = _render_aa_rounded_rect(cw, ih, radius, parent_bg, fill, border=border, border_w=1)
+        canvas._card_photo_ref = photo  # type: ignore[attr-defined]
+        canvas.create_image(0, 0, image=photo, anchor="nw", tags="card_bg")
         canvas.tag_lower("card_bg")
 
     inner.bind("<Configure>", _sync_layout)
@@ -312,7 +418,7 @@ class FloatingDock:
         self._drag_start_y = 0
         self._drag_orig_y = 0
         self._dragging = False
-        self._badge_style_done = False
+        self._badge_styled_hwnd: int = 0
         self._dialog_open = False
         self._menu_open = False
         self._has_update = False
@@ -334,6 +440,8 @@ class FloatingDock:
         self._badge_drag_x = 0
         self._badge_drag_reserve = BADGE_DEFAULT_RESERVE
         self._badge_dragging = False
+        self._badge_photo_ref = None
+        self._strip_dot_ref = None
 
         self._layout_signature: tuple | None = None
         self._ch_widgets: dict[str, dict] = {}
@@ -357,7 +465,7 @@ class FloatingDock:
         self.root.after(2500, self._auto_collapse_after_boot)
 
     def _build_ui(self) -> None:
-        # 1. 收起态：圆角半透明竖条
+        # 1. 收起态：极简深蓝灰半透明小竖条（无粗黄外框）
         self.strip_frame = tk.Frame(self.root, bg=COLORS["bg"])
         self.strip_canvas = tk.Canvas(
             self.strip_frame, width=COLLAPSED_W, height=COLLAPSED_H,
@@ -367,11 +475,8 @@ class FloatingDock:
         self._strip_accent = COLORS["ok"]
         self._draw_strip_canvas()
 
-        # 2. 展开态：圆角半透明玻璃感面板（全功能面板直出，免右键）
-        self.panel_frame = tk.Frame(
-            self.root, bg=COLORS["bg"],
-            highlightthickness=1, highlightbackground=COLORS["card_border"],
-        )
+        # 2. 展开态：DWM 原生圆角 + 半透明玻璃感面板（全功能面板直出，免右键）
+        self.panel_frame = tk.Frame(self.root, bg=COLORS["bg"], highlightthickness=0, bd=0)
 
         hdr = tk.Frame(self.panel_frame, bg=COLORS["bg"])
         hdr.pack(fill="x", padx=11, pady=(10, 5))
@@ -502,16 +607,13 @@ class FloatingDock:
         c = self.strip_canvas
         c.delete("all")
         accent = self._strip_accent
-        pts = _round_rect_points(1, 1, COLLAPSED_W - 1, COLLAPSED_H - 1, 12)
-        c.create_polygon(pts, smooth=True, fill=COLORS["card"], outline=accent, width=1.5)
-        bar_x1, bar_x2 = (3, 7) if self.side == "right" else (COLLAPSED_W - 7, COLLAPSED_W - 3)
-        bar_pts = _round_rect_points(bar_x1, 12, bar_x2, COLLAPSED_H - 12, 2)
-        c.create_polygon(bar_pts, smooth=True, fill=accent, outline=accent)
-        cx = COLLAPSED_W / 2.0 + (2 if self.side == "right" else -2)
-        c.create_oval(cx - 4, 18, cx + 4, 26, fill=accent, outline="")
+        dot_img = _render_aa_status_dot(14, COLORS["bg"], accent, glow_alpha=75)
+        self._strip_dot_ref = dot_img
+        cx = COLLAPSED_W / 2.0
+        c.create_image(cx, 20, image=dot_img, anchor="center")
         for idx, ch in enumerate(("代", "理", "控")):
             c.create_text(
-                cx, 48 + idx * 24, text=ch, fill=COLORS["text"],
+                cx, 44 + idx * 24, text=ch, fill="#e2e8f0",
                 font=("Microsoft YaHei UI", 9, "bold"),
             )
 
@@ -611,8 +713,7 @@ class FloatingDock:
         try:
             self.root.attributes("-topmost", True)
             self.root.lift()
-            wid = self.root.winfo_id()
-            hwnd = ctypes.windll.user32.GetParent(wid) or wid
+            hwnd, _ = _get_toplevel_hwnd(self.root)
             ctypes.windll.user32.SetWindowPos(
                 hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE
             )
@@ -631,28 +732,27 @@ class FloatingDock:
         self.y_pos = max(40, min(self.y_pos, self.screen_h - self._expanded_h - 40))
         if expanded:
             w, h = EXPANDED_W, self._expanded_h
-            x = (self.screen_w - w - 4) if self.side == "right" else 4
+            x = (self.screen_w - w - 6) if self.side == "right" else 6
             self.strip_frame.pack_forget()
             self.panel_frame.pack(fill="both", expand=True)
             self.root.attributes("-alpha", ALPHA_EXPANDED)
-            radius = 16
+            border_col = COLORS["card_border"]
         else:
             w, h = COLLAPSED_W, COLLAPSED_H
-            x = (self.screen_w - w - 2) if self.side == "right" else 2
+            x = (self.screen_w - w - 4) if self.side == "right" else 4
             self.panel_frame.pack_forget()
             self.strip_frame.pack(fill="both", expand=True)
             self._draw_strip_canvas()
             self.root.attributes("-alpha", ALPHA_COLLAPSED)
-            radius = 14
+            border_col = COLORS["border"]
         self.root.geometry(f"{w}x{h}+{x}+{self.y_pos}")
         self.root.update_idletasks()
         try:
-            wid = self.root.winfo_id()
-            hwnd = ctypes.windll.user32.GetParent(wid) or wid
+            hwnd, _ = _get_toplevel_hwnd(self.root)
             ctypes.windll.user32.SetWindowPos(
                 hwnd, HWND_TOPMOST, int(x), int(self.y_pos), int(w), int(h), SWP_NOACTIVATE
             )
-            _apply_round_window_region(self.root, w, h, radius)
+            _apply_dwm_round_style(self.root, corner_pref=DWMWCP_ROUND, border_color=border_col)
         except Exception:
             pass
 
@@ -683,7 +783,7 @@ class FloatingDock:
             self._dragging = True
             self.y_pos = max(40, min(self._drag_orig_y + dy, self.screen_h - self._expanded_h - 40))
             w = COLLAPSED_W if not self.expanded else EXPANDED_W
-            x = (self.screen_w - w - 2) if self.side == "right" else 2
+            x = (self.screen_w - w - 4) if self.side == "right" else 4
             self.root.geometry(f"+{x}+{self.y_pos}")
 
     def _on_strip_release(self, _event) -> None:
@@ -776,7 +876,7 @@ class FloatingDock:
             menu_win.wm_attributes("-toolwindow", True)
         except Exception:
             pass
-        menu_win.configure(bg=COLORS["card_border"], padx=1, pady=1)
+        menu_win.configure(bg=COLORS["card"])
 
         box = tk.Frame(menu_win, bg=COLORS["card"], padx=5, pady=5)
         box.pack(fill="both", expand=True)
@@ -823,7 +923,7 @@ class FloatingDock:
         py = min(max(8, int(event.y_root)), max(8, self.screen_h - mh - 8))
         menu_win.geometry(f"{mw}x{mh}+{px}+{py}")
         menu_win.update_idletasks()
-        _apply_round_window_region(menu_win, mw, mh, 12)
+        _apply_dwm_round_style(menu_win, corner_pref=DWMWCP_ROUND, border_color=COLORS["card_border"])
 
         def _on_focus_out(_e=None):
             def _chk():
@@ -1187,24 +1287,27 @@ class FloatingDock:
         self.badge_win.withdraw()
 
     def _apply_badge_nonactivate_style(self) -> int:
-        wid = self.badge_win.winfo_id()
-        hwnd = ctypes.windll.user32.GetParent(wid) or wid
-        if not self._badge_style_done:
+        self.badge_win.update_idletasks()
+        hwnd, has_parent = _get_toplevel_hwnd(self.badge_win)
+        if has_parent and hwnd != self._badge_styled_hwnd:
             ex = ctypes.windll.user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
             new_ex = ex | WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
             ctypes.windll.user32.SetWindowLongW(hwnd, GWL_EXSTYLE, new_ex)
-            self._badge_style_done = True
+            self._badge_styled_hwnd = hwnd
         return hwnd
 
     def _draw_badge_canvas(self, w: int, h: int) -> None:
         c = self.badge_canvas
         c.configure(width=w, height=h, bg=self._badge_color)
         c.delete("all")
-        pts = _round_rect_points(0, 0, w, h, 10)
-        c.create_polygon(pts, smooth=True, fill=self._badge_color, outline="#e2e8f0", width=1)
-        # 右端保留极简竖纹手柄，收起态不挡任何 Chrome 标签页
-        grip_x = w - 9
-        c.create_line(grip_x, 6, grip_x, h - 6, fill="#f8fafc", width=2, capstyle="round")
+        photo = _render_aa_rounded_rect(
+            w, h, 7, self._badge_color, self._badge_color, border="#cbd5e1", border_w=1
+        )
+        self._badge_photo_ref = photo
+        c.create_image(0, 0, image=photo, anchor="nw")
+        # 右端保留极细居中竖纹手柄，贴合问问 Gemini 按钮左侧弧边
+        grip_x = w - max(5, BADGE_COLLAPSED_W // 2)
+        c.create_line(grip_x, 8, grip_x, h - 8, fill="#f8fafc", width=2, capstyle="round")
         if w > BADGE_COLLAPSED_W + 28 and self._badge_text:
             c.create_text(
                 10,
@@ -1231,13 +1334,14 @@ class FloatingDock:
             bw = BADGE_COLLAPSED_W
         self._draw_badge_canvas(bw, bh)
         self.badge_win.geometry(f"{bw}x{bh}+{bx}+{by}")
+        self.badge_win.update_idletasks()
         try:
             hwnd = self._apply_badge_nonactivate_style()
             ctypes.windll.user32.SetWindowPos(
                 hwnd, HWND_TOPMOST, int(bx), int(by), int(bw), int(bh),
                 SWP_NOACTIVATE | SWP_SHOWWINDOW,
             )
-            _apply_round_window_region(self.badge_win, bw, bh, 11)
+            _apply_dwm_round_style(self.badge_win, corner_pref=DWMWCP_ROUNDSMALL, border_color=DWMWA_COLOR_NONE)
         except Exception:
             pass
 
@@ -1308,7 +1412,7 @@ class FloatingDock:
         dx = event.x_root - self._badge_drag_x
         if abs(dx) > 3:
             self._badge_dragging = True
-            self._badge_right_reserve = max(80, min(520, self._badge_drag_reserve - dx))
+            self._badge_right_reserve = max(80, min(560, self._badge_drag_reserve - dx))
             self._position_badge(self._badge_anim_w)
 
     def _on_badge_release(self, _event) -> None:

@@ -25,7 +25,7 @@ EXAMPLE_CONFIG_FILE = BASE_DIR / "config.example.json"
 STATE_FILE = BASE_DIR / "state.json"
 LOG_FILE = LOGS_DIR / "guard.log"
 
-APP_VERSION = "1.2.2"
+APP_VERSION = "1.2.3"
 GITHUB_REPO = "AllenHel/ary-ProxyMax"
 GITHUB_RELEASES_URL = f"https://github.com/{GITHUB_REPO}/releases"
 UPDATE_CHECK_TTL_SEC = 6 * 3600
@@ -303,13 +303,13 @@ def compute_drawer_badge_rect(
     expanded_w: int,
     platform_name: str = PLATFORM_NAME,
     right_reserve: int | None = None,
-    collapsed_w: int = 18,
-    height: int = 26,
+    collapsed_w: int = 14,
+    height: int = 28,
 ) -> tuple[int, int, int, int]:
     """计算贴合 Chrome「问问 Gemini」左侧的伸缩隐藏竖条屏幕坐标 (x, y, w, h)。"""
     left, top, right, _bottom = [int(v) for v in win_rect[:4]]
-    reserve = int(right_reserve) if right_reserve is not None else (128 if platform_name == "macos" else 238)
-    cw = max(12, int(collapsed_w))
+    reserve = int(right_reserve) if right_reserve is not None else (132 if platform_name == "macos" else 280)
+    cw = max(10, int(collapsed_w))
     h = max(20, int(height))
 
     anchor_right = max(left + cw + 20, min(right - 16, right - reserve))
@@ -320,5 +320,6 @@ def compute_drawer_badge_rect(
         w = cw
 
     x = anchor_right - w
-    y = max(2, top + 7)
+    # Windows 最大化窗口 top 通常为 -8px 隐形边框，向下 14px 正好与 Gemini 药丸按钮垂直齐平
+    y = max(6, top + 14) if (platform_name != "macos" and top < 0) else max(4, top + 7)
     return int(x), int(y), int(w), int(h)

@@ -142,9 +142,9 @@ def compute_mac_drawer_frame(
     primary_screen_h: float,
     expanded: bool,
     expanded_w: int,
-    right_reserve: int = 128,
-    collapsed_w: int = 16,
-    height: int = 24,
+    right_reserve: int = 132,
+    collapsed_w: int = 14,
+    height: int = 26,
 ) -> tuple[int, int, int, int]:
     """将屏幕左上原点坐标转换为 macOS AppKit 左下原点矩形 (ns_x, ns_y, w, h)。"""
     bx, by, bw, bh = compute_drawer_badge_rect(
@@ -174,7 +174,7 @@ class MacIdentityBanner:
         self._visible = False
         self._expanded = False
         self._leave_ts = 0.0
-        self._cur_frame = (400, 700, 16, 24)
+        self._cur_frame = (400, 700, 14, 26)
         self._last_drawn_state: tuple | None = None
         if sys.platform != "darwin":
             return
@@ -183,7 +183,7 @@ class MacIdentityBanner:
 
             self._AppKit = AppKit
             panel = AppKit.NSPanel.alloc().initWithContentRect_styleMask_backing_defer_(
-                AppKit.NSMakeRect(400, 700, 16, 24),
+                AppKit.NSMakeRect(400, 700, 14, 26),
                 AppKit.NSWindowStyleMaskBorderless | AppKit.NSWindowStyleMaskNonactivatingPanel,
                 AppKit.NSBackingStoreBuffered,
                 False,
@@ -200,17 +200,17 @@ class MacIdentityBanner:
             )
             content = panel.contentView()
             content.setWantsLayer_(True)
-            content.layer().setCornerRadius_(10.0)
+            content.layer().setCornerRadius_(8.0)
 
             tf = AppKit.NSTextField.labelWithString_("")
             tf.setAlignment_(AppKit.NSTextAlignmentLeft)
             tf.setTextColor_(AppKit.NSColor.whiteColor())
             tf.setFont_(AppKit.NSFont.boldSystemFontOfSize_(11.5))
-            tf.setFrame_(AppKit.NSMakeRect(10, 3, 200, 18))
+            tf.setFrame_(AppKit.NSMakeRect(10, 4, 200, 18))
             tf.setHidden_(True)
             content.addSubview_(tf)
 
-            grip = AppKit.NSView.alloc().initWithFrame_(AppKit.NSMakeRect(7, 6, 2, 12))
+            grip = AppKit.NSView.alloc().initWithFrame_(AppKit.NSMakeRect(6, 7, 2, 12))
             grip.setWantsLayer_(True)
             grip.layer().setCornerRadius_(1.0)
             grip.layer().setBackgroundColor_(AppKit.NSColor.colorWithWhite_alpha_(1.0, 0.92).CGColor())
@@ -280,9 +280,9 @@ class MacIdentityBanner:
                 primary_screen_h=prim_h,
                 expanded=self._expanded,
                 expanded_w=full_w,
-                right_reserve=128,
-                collapsed_w=16,
-                height=24,
+                right_reserve=132,
+                collapsed_w=14,
+                height=26,
             )
             state_key = (x, ns_y, w, h, self._expanded, text, hex_color)
             if state_key == self._last_drawn_state and self._visible:
@@ -303,7 +303,7 @@ class MacIdentityBanner:
                 self._label.setHidden_(True)
 
             if self._grip is not None:
-                self._grip.setFrame_(AppKit.NSMakeRect(w - 9, 6, 2, 12))
+                self._grip.setFrame_(AppKit.NSMakeRect(w - 8, 7, 2, 12))
 
             target_rect = AppKit.NSMakeRect(x, ns_y, w, h)
             self._panel.setFrame_display_animate_(target_rect, True, bool(animate))
