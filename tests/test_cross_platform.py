@@ -181,6 +181,23 @@ class TestMacMenubarAndScripts(unittest.TestCase):
         self.assertEqual(res_k["title"], "🔴 PM")
         self.assertIn("已熔断停流", res_k["channels"][0]["text"])
 
+    def test_mac_drawer_frame_coordinate_conversion(self):
+        from src.mac_menubar import compute_mac_drawer_frame
+
+        # macOS 屏幕总高 900，Chrome 窗口 top=38 -> AppKit 左下坐标应准确转换且展开保持右锚点固定
+        cx, cy, cw, ch = compute_mac_drawer_frame(
+            [200, 38, 1300, 860], primary_screen_h=900, expanded=False, expanded_w=260
+        )
+        ex, ey, ew, eh = compute_mac_drawer_frame(
+            [200, 38, 1300, 860], primary_screen_h=900, expanded=True, expanded_w=260
+        )
+        self.assertEqual((cw, ch), (16, 24))
+        self.assertEqual((ew, eh), (260, 24))
+        self.assertEqual(cy, ey)
+        self.assertEqual(cy, 900 - (38 + 7) - 24)
+        self.assertEqual(cx + cw, ex + ew)
+        self.assertEqual(cx + cw, 1300 - 128)
+
     def test_mac_shell_scripts_use_lf_and_valid_shebang(self):
         expected = [
             "install_mac.sh",

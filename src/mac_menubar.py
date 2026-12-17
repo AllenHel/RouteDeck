@@ -5,10 +5,11 @@ import importlib.util
 import json
 import sys
 import threading
+import time
 import urllib.request
 import webbrowser
 
-from .config import PANEL_HOST, PANEL_PORT, RUNTIME_DIR
+from .config import PANEL_HOST, PANEL_PORT, RUNTIME_DIR, compute_drawer_badge_rect
 
 BASE_URL = f"http://{PANEL_HOST}:{PANEL_PORT}"
 _DIRECT_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -136,16 +137,45 @@ def _hex_to_rgb01(hex_color: str) -> tuple[float, float, float]:
         return (0.01, 0.41, 0.63)
 
 
+def compute_mac_drawer_frame(
+    win_rect: list[int] | tuple[int, int, int, int],
+    primary_screen_h: float,
+    expanded: bool,
+    expanded_w: int,
+    right_reserve: int = 128,
+    collapsed_w: int = 16,
+    height: int = 24,
+) -> tuple[int, int, int, int]:
+    """将屏幕左上原点坐标转换为 macOS AppKit 左下原点矩形 (ns_x, ns_y, w, h)。"""
+    bx, by, bw, bh = compute_drawer_badge_rect(
+        win_rect,
+        expanded=expanded,
+        expanded_w=expanded_w,
+        platform_name="macos",
+        right_reserve=right_reserve,
+        collapsed_w=collapsed_w,
+        height=height,
+    )
+    ns_y = int(round(float(primary_screen_h) - by - bh))
+    return bx, max(0, ns_y), bw, bh
+
+
 class MacIdentityBanner:
-    """基于 AppKit NSPanel 的同进程顶部彩色身份提示条（鼠标穿透、不抢焦点、避开刘海与菜单栏）。"""
+    """基于 AppKit NSPanel 的贴边伸缩隐藏身份竖条（紧贴 Chrome 问问 Gemini 左侧，收起时不挡内容）。"""
 
     def __init__(self) -> None:
         self._available = False
         self._panel = None
         self._label = None
+        self._grip = None
         self._last_text = ""
         self._last_color = ""
+        self._last_rect: list[int] | None = None
         self._visible = False
+        self._expanded = False
+        self._leave_ts = 0.0
+        self._cur_frame = (400, 700, 16, 24)
+        self._last_drawn_state: tuple | None = None
         if sys.platform != "darwin":
             return
         try:
@@ -153,7 +183,7 @@ class MacIdentityBanner:
 
             self._AppKit = AppKit
             panel = AppKit.NSPanel.alloc().initWithContentRect_styleMask_backing_defer_(
-                AppKit.NSMakeRect(400, 700, 480, 26),
+                AppKit.NSMakeRect(400, 700, 16, 24),
                 AppKit.NSWindowStyleMaskBorderless | AppKit.NSWindowStyleMaskNonactivatingPanel,
                 AppKit.NSBackingStoreBuffered,
                 False,
@@ -161,7 +191,7 @@ class MacIdentityBanner:
             panel.setLevel_(AppKit.NSStatusWindowLevel)
             panel.setOpaque_(False)
             panel.setHasShadow_(True)
-            panel.setIgnoresMouseEvents_(True)
+            panel.setIgnoresMouseEvents_(False)
             panel.setHidesOnDeactivate_(False)
             panel.setCollectionBehavior_(
                 AppKit.NSWindowCollectionBehaviorCanJoinAllSpaces
@@ -170,48 +200,129 @@ class MacIdentityBanner:
             )
             content = panel.contentView()
             content.setWantsLayer_(True)
-            content.layer().setCornerRadius_(9.0)
+            content.layer().setCornerRadius_(10.0)
 
             tf = AppKit.NSTextField.labelWithString_("")
-            tf.setAlignment_(AppKit.NSTextAlignmentCenter)
+            tf.setAlignment_(AppKit.NSTextAlignmentLeft)
             tf.setTextColor_(AppKit.NSColor.whiteColor())
-            tf.setFont_(AppKit.NSFont.boldSystemFontOfSize_(12.0))
-            tf.setFrame_(AppKit.NSMakeRect(10, 4, 460, 18))
+            tf.setFont_(AppKit.NSFont.boldSystemFontOfSize_(11.5))
+            tf.setFrame_(AppKit.NSMakeRect(10, 3, 200, 18))
+            tf.setHidden_(True)
             content.addSubview_(tf)
+
+            grip = AppKit.NSView.alloc().initWithFrame_(AppKit.NSMakeRect(7, 6, 2, 12))
+            grip.setWantsLayer_(True)
+            grip.layer().setCornerRadius_(1.0)
+            grip.layer().setBackgroundColor_(AppKit.NSColor.colorWithWhite_alpha_(1.0, 0.92).CGColor())
+            content.addSubview_(grip)
 
             self._panel = panel
             self._label = tf
+            self._grip = grip
             self._available = True
         except Exception:
             self._available = False
 
-    def show_text(self, text: str, hex_color: str) -> None:
+    def _pointer_inside_panel(self, pad: float = 5.0) -> bool:
+        if not self._available or not self._visible:
+            return False
+        try:
+            pt = self._AppKit.NSEvent.mouseLocation()
+            x, y, w, h = self._cur_frame
+            return (x - pad) <= pt.x <= (x + w + pad) and (y - pad) <= pt.y <= (y + h + pad)
+        except Exception:
+            return False
+
+    def refresh_hover(self) -> None:
+        if not self._available or not self._visible:
+            return
+        inside = self._pointer_inside_panel()
+        now = time.monotonic()
+        if inside:
+            self._leave_ts = 0.0
+            if not self._expanded:
+                self._expanded = True
+                self._apply_banner_layout(animate=True)
+        else:
+            if self._expanded:
+                if self._leave_ts == 0.0:
+                    self._leave_ts = now
+                elif (now - self._leave_ts) >= 0.35:
+                    self._expanded = False
+                    self._leave_ts = 0.0
+                    self._apply_banner_layout(animate=True)
+
+    def _apply_banner_layout(self, animate: bool = False) -> None:
         if not self._available or self._panel is None or self._label is None:
             return
         try:
             AppKit = self._AppKit
-            if self._visible and text == self._last_text and hex_color == self._last_color:
-                return
-            r, g, b = _hex_to_rgb01(hex_color)
-            color = AppKit.NSColor.colorWithCalibratedRed_green_blue_alpha_(r, g, b, 0.92)
-            self._panel.contentView().layer().setBackgroundColor_(color.CGColor())
-            self._label.setStringValue_(text)
-
-            width = max(340, min(680, len(text) * 11 + 56))
-            height = 26
-            screen = AppKit.NSScreen.mainScreen()
-            if screen is not None:
+            text = self._last_text
+            hex_color = self._last_color or "#0369a1"
+            win_rect = self._last_rect
+            if not win_rect or len(win_rect) != 4:
+                screen = AppKit.NSScreen.mainScreen()
+                if screen is None:
+                    return
                 vf = screen.visibleFrame()
-                x = vf.origin.x + (vf.size.width - width) / 2.0
-                y = vf.origin.y + vf.size.height - height - 4.0
-                self._panel.setFrame_display_(AppKit.NSMakeRect(x, y, width, height), True)
-            self._label.setFrame_(AppKit.NSMakeRect(10, 4, width - 20, 18))
+                # 回退为可见区右上角坐标
+                screens = AppKit.NSScreen.screens()
+                prim_h = screens[0].frame().size.height if screens else (vf.origin.y + vf.size.height + 30)
+                top_y = int(prim_h - (vf.origin.y + vf.size.height))
+                win_rect = [int(vf.origin.x), top_y, int(vf.origin.x + vf.size.width), int(prim_h - vf.origin.y)]
+            else:
+                screens = AppKit.NSScreen.screens()
+                prim_h = screens[0].frame().size.height if screens else 900.0
+
+            full_w = max(210, min(420, len(text) * 11 + 36))
+            x, ns_y, w, h = compute_mac_drawer_frame(
+                win_rect,
+                primary_screen_h=prim_h,
+                expanded=self._expanded,
+                expanded_w=full_w,
+                right_reserve=128,
+                collapsed_w=16,
+                height=24,
+            )
+            state_key = (x, ns_y, w, h, self._expanded, text, hex_color)
+            if state_key == self._last_drawn_state and self._visible:
+                return
+            self._last_drawn_state = state_key
+            self._cur_frame = (x, ns_y, w, h)
+
+            r, g, b = _hex_to_rgb01(hex_color)
+            alpha = 0.93 if self._expanded else 0.86
+            color = AppKit.NSColor.colorWithCalibratedRed_green_blue_alpha_(r, g, b, alpha)
+            self._panel.contentView().layer().setBackgroundColor_(color.CGColor())
+
+            if self._expanded:
+                self._label.setStringValue_(text)
+                self._label.setFrame_(AppKit.NSMakeRect(10, 3, max(20, w - 24), 18))
+                self._label.setHidden_(False)
+            else:
+                self._label.setHidden_(True)
+
+            if self._grip is not None:
+                self._grip.setFrame_(AppKit.NSMakeRect(w - 9, 6, 2, 12))
+
+            target_rect = AppKit.NSMakeRect(x, ns_y, w, h)
+            self._panel.setFrame_display_animate_(target_rect, True, bool(animate))
             self._panel.orderFrontRegardless()
             self._visible = True
-            self._last_text = text
-            self._last_color = hex_color
         except Exception:
             pass
+
+    def update_for_window(self, text: str, hex_color: str, win_rect: list[int] | None = None) -> None:
+        if not self._available:
+            return
+        self._last_text = text
+        self._last_color = hex_color
+        self._last_rect = [int(v) for v in win_rect] if (win_rect and len(win_rect) == 4) else None
+        self.refresh_hover()
+        self._apply_banner_layout(animate=False)
+
+    def show_text(self, text: str, hex_color: str) -> None:
+        self.update_for_window(text, hex_color, None)
 
     def hide(self) -> None:
         if not self._available or self._panel is None or not self._visible:
@@ -219,6 +330,9 @@ class MacIdentityBanner:
         try:
             self._panel.orderOut_(None)
             self._visible = False
+            self._expanded = False
+            self._leave_ts = 0.0
+            self._last_drawn_state = None
         except Exception:
             pass
 
@@ -258,6 +372,12 @@ def main() -> None:
             threading.Thread(target=self._bg_poller, daemon=True).start()
             self._ui_timer = rumps.Timer(self._on_tick, 0.8)
             self._ui_timer.start()
+            self._hover_timer = rumps.Timer(self._on_hover_tick, 0.14)
+            self._hover_timer.start()
+
+        def _on_hover_tick(self, _sender) -> None:
+            if self._banner_enabled:
+                self._banner.refresh_hover()
 
         def _bg_poller(self) -> None:
             tick = 0
@@ -352,8 +472,9 @@ def main() -> None:
             ch = (st.get("channels") or {}).get(acc.get("channel", ""), {})
             ip_txt = ch.get("actual_ip") or ch.get("locked_ip") or ch.get("current_ip") or "离线"
             suffix = "（已熔断停流）" if ch.get("killed") else ""
-            banner_txt = f"{acc.get('flag', '')} {acc.get('name', aid)} ｜ {ch.get('label', '')} ｜ 出口 {ip_txt}{suffix}"
-            self._banner.show_text(banner_txt, acc.get("badge_color") or "#0369a1")
+            banner_txt = f"{acc.get('flag', '')} {acc.get('name', aid)} · {ip_txt}{suffix}"
+            color = "#b91c1c" if (ch.get("killed") or ch.get("status") in ("alert", "ip_drift")) else (acc.get("badge_color") or "#0369a1")
+            self._banner.update_for_window(banner_txt, color, fg.get("rect"))
 
         def _run_async(self, fn) -> None:
             threading.Thread(target=fn, daemon=True).start()

@@ -25,7 +25,7 @@ EXAMPLE_CONFIG_FILE = BASE_DIR / "config.example.json"
 STATE_FILE = BASE_DIR / "state.json"
 LOG_FILE = LOGS_DIR / "guard.log"
 
-APP_VERSION = "1.2.1"
+APP_VERSION = "1.2.2"
 GITHUB_REPO = "AllenHel/ary-ProxyMax"
 GITHUB_RELEASES_URL = f"https://github.com/{GITHUB_REPO}/releases"
 UPDATE_CHECK_TTL_SEC = 6 * 3600
@@ -295,3 +295,30 @@ def append_log(message: str) -> None:
                 f.write(line)
         except OSError:
             pass
+
+
+def compute_drawer_badge_rect(
+    win_rect: list[int] | tuple[int, int, int, int],
+    expanded: bool,
+    expanded_w: int,
+    platform_name: str = PLATFORM_NAME,
+    right_reserve: int | None = None,
+    collapsed_w: int = 18,
+    height: int = 26,
+) -> tuple[int, int, int, int]:
+    """计算贴合 Chrome「问问 Gemini」左侧的伸缩隐藏竖条屏幕坐标 (x, y, w, h)。"""
+    left, top, right, _bottom = [int(v) for v in win_rect[:4]]
+    reserve = int(right_reserve) if right_reserve is not None else (128 if platform_name == "macos" else 238)
+    cw = max(12, int(collapsed_w))
+    h = max(20, int(height))
+
+    anchor_right = max(left + cw + 20, min(right - 16, right - reserve))
+    if expanded:
+        max_avail = max(cw, anchor_right - left - 16)
+        w = min(max(cw, int(expanded_w)), max_avail)
+    else:
+        w = cw
+
+    x = anchor_right - w
+    y = max(2, top + 7)
+    return int(x), int(y), int(w), int(h)
