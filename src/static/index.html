@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>ary-ProxyMax · 账号与家宽代理总控台</title>
+<title>RouteDeck · 账号与家宽代理总控台</title>
 <style>
   :root {
     --bg: #0b101b;
@@ -367,7 +367,7 @@
   <div class="topbar">
     <div class="topbar-main">
       <div class="brand">
-        <h1>ary-ProxyMax 总控台</h1>
+        <h1>RouteDeck 总控台</h1>
         <span id="ver-badge" class="ver-badge" onclick="checkUpdateNow()" title="点击检查最新版本">v1.2.4</span>
         <span id="overall-pill" class="pill ok"><span class="dot"></span><span id="overall-text">检查中...</span></span>
         <div class="view-tabs">
@@ -703,7 +703,7 @@
       <option value="reuse_account">复用已有页面环境（共享登录态，不同网址互不冲突）</option>
       <option value="custom_dir">手动指定已有浏览器目录</option>
       <option value="chrome_profile">使用电脑默认 Chrome 分身</option>
-      <option value="app">绑定桌面软件（仅窗口置顶，不接管该软件流量）</option>
+      <option value="app">桌面软件（支持带代理安全启动与窗口置顶）</option>
     </select>
 
     <div id="pg-reuse-wrap" style="display:none;">
@@ -733,9 +733,35 @@
     </div>
 
     <div id="pg-app-wrap" style="display:none;">
-      <span class="field-lbl">桌面软件进程名 *</span>
-      <input type="text" id="pg-process-name" placeholder="例如：Antigravity.exe">
-      <div class="form-hint" style="color:#fcd34d;">注意：绑定桌面软件仅用于悬浮窗/总控台置顶切窗，不接管该软件的网络代理流量；如需走代理请在软件内自行设置本地代理端口。</div>
+      <span class="field-lbl">一键扫描本机软件（可选，自动识别路径与进程名）</span>
+      <div class="inline-group" style="margin-bottom:8px;">
+        <select id="pg-app-scan-select" style="margin-bottom:0;" onchange="onScannedAppPick()">
+          <option value="">-- 点击右侧扫描本机已运行或已安装软件 --</option>
+        </select>
+        <button type="button" id="pg-app-scan-btn" onclick="scanLocalApps()" style="white-space:nowrap;">🔍 扫描本机软件</button>
+      </div>
+      <span class="field-lbl">软件启动路径（选填，支持粘贴程序路径或快捷方式路径；留空则仅作窗口置顶）</span>
+      <div class="inline-group" style="margin-bottom:8px;">
+        <input type="text" id="pg-exec-path" style="margin-bottom:0;" placeholder="例如：C:\...\App.exe 或桌面快捷方式 .lnk" onchange="resolveAppExecPath(true)">
+        <button type="button" onclick="resolveAppExecPath(false)" style="white-space:nowrap;">解析路径</button>
+      </div>
+      <div class="field-row">
+        <div>
+          <span class="field-lbl">桌面软件进程名 *</span>
+          <input type="text" id="pg-process-name" placeholder="例如：Antigravity.exe">
+        </div>
+        <div>
+          <span class="field-lbl">额外启动参数（选填）</span>
+          <input type="text" id="pg-app-args" placeholder="例如：--lang=en-US">
+        </div>
+      </div>
+      <div class="switch-row" style="margin-top:2px;margin-bottom:4px;">
+        <label>
+          <input type="checkbox" id="pg-proxy-inject" checked>
+          <span>由后台带当前通道代理启动，并启用严格防裸连拦截</span>
+        </label>
+      </div>
+      <div class="form-hint" style="color:#93c5fd;">说明：填好启动路径后，在总控台或悬浮窗点击打开时会自动注入当前通道端口；若已在外部手动开启或切换了端口，会强制拦截并提醒先关闭旧窗口再重启。</div>
     </div>
 
     <div class="field-row">
@@ -1000,7 +1026,7 @@ function render() {
   // 版本徽章、顶栏右侧更新说明卡与更新提醒横幅
   const curVer = state.version || "1.2.4";
   const upd = state.update_info || {};
-  currentReleaseUrl = upd.release_url || "https://github.com/AllenHel/ary-ProxyMax/releases";
+  currentReleaseUrl = upd.release_url || "https://github.com/AllenHel/RouteDeck/releases";
   const verBadge = document.getElementById("ver-badge");
   if (verBadge) {
     if (upd.has_update && upd.latest_version) {
@@ -1045,7 +1071,7 @@ function render() {
   }
   if (upd.has_update && !updateBannerDismissed) {
     const notesSnippet = upd.release_notes ? ` · ${esc(upd.release_notes.replace(/\s+/g, " ").slice(0, 90))}` : "";
-    const relUrl = upd.release_url || "https://github.com/AllenHel/ary-ProxyMax/releases";
+    const relUrl = upd.release_url || "https://github.com/AllenHel/RouteDeck/releases";
     bannerNodes.push(`
       <div class="banner info">
         <span>🚀 发现新版本 <b>v${esc(upd.latest_version)}</b>（当前 v${esc(curVer)}）${notesSnippet}</span>
@@ -1092,14 +1118,21 @@ function render() {
     const loc = [info.city, info.country].filter(Boolean).join(" · ") || a.region;
     const ipShow = ch.actual_ip || ch.locked_ip || "等待探测";
     const lockOk = ch.ip_matched === true ? "🔒 已锁定" : (ch.ip_matched === false ? "⚠️ IP异常" : "待核对");
-    const btnText = a.kind === "app" ? (a.running ? "切到前台" : "未运行") : (a.running ? "切到最前" : (a.start_url ? "打开页面" : "打开独立窗口"));
+    const btnText = a.kind === "app"
+      ? ((a.app_proxy_state === "unsafe_external" || a.app_proxy_state === "port_mismatch")
+        ? "⚠️ 需先关闭旧窗"
+        : (a.running ? "切到前台" : (a.executable_path ? (a.proxy_inject ? "安全启动软件" : "启动软件") : "未运行")))
+      : (a.running ? "切到最前" : (a.start_url ? "打开页面" : "打开独立窗口"));
     const curNote = (notesMap[a.id] || "").trim();
-    const envLbl = envLabels[a.env_mode] || "独立隔离";
+    const envLbl = (a.kind === "app" && a.executable_path && a.proxy_inject) ? "代理托管" : (envLabels[a.env_mode] || "独立隔离");
+    const appWarnBlock = a.app_proxy_warning
+      ? `<div class="note-row" style="background:rgba(127,29,29,0.35);border:1px solid rgba(248,113,113,0.45);border-radius:8px;padding:6px 8px;color:#fecaca;font-size:12px;">⚠️ ${esc(a.app_proxy_warning)}</div>`
+      : "";
     const noteBlock = a.kind === "chrome" ? `
       <div class="note-row">
         <span class="${curNote ? "note-text" : "note-empty"}" title="${esc(curNote)}">${curNote ? "📝 " + esc(curNote) : "未填风控/备忘"}</span>
         <button class="mini-btn" onclick="openNoteModalById('${esc(a.id)}')">${curNote ? "修改" : "填写"}</button>
-      </div>` : "";
+      </div>` : appWarnBlock;
     const urlLine = a.start_url
       ? `<div class="kv-row"><span>默认网址</span><span class="mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:190px;" title="${esc(a.start_url)}">${esc(a.start_url)}</span></div>`
       : "";
@@ -1563,6 +1596,92 @@ function pickSwatch(idx) {
   renderSwatches(selectedColorPreset.badge_color);
 }
 
+let scannedAppsCache = [];
+
+function renderScannedAppsSelect(apps) {
+  const sel = document.getElementById("pg-app-scan-select");
+  if (!sel) return;
+  scannedAppsCache = Array.isArray(apps) ? apps : [];
+  if (!scannedAppsCache.length) {
+    sel.innerHTML = '<option value="">未扫描到可选软件（可直接在下方粘贴路径）</option>';
+    return;
+  }
+  const running = scannedAppsCache.filter(x => x.source === "running");
+  const others = scannedAppsCache.filter(x => x.source !== "running");
+  let html = '<option value="">-- 从扫描结果挑选软件（共 ' + scannedAppsCache.length + ' 项）--</option>';
+  if (running.length) {
+    html += '<optgroup label="正在运行的桌面软件">' + running.map((x) => {
+      const idx = scannedAppsCache.indexOf(x);
+      return `<option value="${idx}">${esc(x.name)} (${esc(x.process_name)})</option>`;
+    }).join("") + '</optgroup>';
+  }
+  if (others.length) {
+    html += '<optgroup label="快捷方式 / 已安装应用">' + others.map((x) => {
+      const idx = scannedAppsCache.indexOf(x);
+      return `<option value="${idx}">${esc(x.name)} (${esc(x.process_name)})</option>`;
+    }).join("") + '</optgroup>';
+  }
+  sel.innerHTML = html;
+}
+
+async function scanLocalApps() {
+  const btn = document.getElementById("pg-app-scan-btn");
+  if (btn) { btn.disabled = true; btn.textContent = "扫描中..."; }
+  try {
+    const res = await fetchJson("/api/apps/scan");
+    renderScannedAppsSelect(res.apps || []);
+    showToast(`已扫描到 ${(res.apps || []).length} 个本机软件`);
+  } catch (e) {
+    showFormErr("page-err", e.message || "扫描本机软件失败");
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "🔍 扫描本机软件"; }
+  }
+}
+
+function onScannedAppPick() {
+  const sel = document.getElementById("pg-app-scan-select");
+  if (!sel || sel.value === "") return;
+  const item = scannedAppsCache[Number(sel.value)];
+  if (!item) return;
+  document.getElementById("pg-exec-path").value = item.executable_path || "";
+  document.getElementById("pg-process-name").value = item.process_name || "";
+  document.getElementById("pg-app-args").value = (item.app_args || []).join(" ");
+  document.getElementById("pg-proxy-inject").checked = true;
+  if (!document.getElementById("pg-name").value.trim()) {
+    document.getElementById("pg-name").value = item.name || "";
+  }
+  const badgeEl = document.getElementById("pg-badge");
+  if (!badgeEl.value.trim() || badgeEl.value.trim() === "独立页面") {
+    badgeEl.value = "代理托管";
+  }
+}
+
+async function resolveAppExecPath(silent = false) {
+  const raw = document.getElementById("pg-exec-path").value.trim();
+  if (!raw) return;
+  try {
+    const res = await fetchJson("/api/apps/resolve", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path: raw }),
+    });
+    if (res.executable_path) document.getElementById("pg-exec-path").value = res.executable_path;
+    if (res.process_name) document.getElementById("pg-process-name").value = res.process_name;
+    if (Array.isArray(res.app_args) && res.app_args.length && !document.getElementById("pg-app-args").value.trim()) {
+      document.getElementById("pg-app-args").value = res.app_args.join(" ");
+    }
+    if (!document.getElementById("pg-name").value.trim() && res.name) {
+      document.getElementById("pg-name").value = res.name;
+    }
+    document.getElementById("pg-proxy-inject").checked = true;
+    if (!silent) {
+      showToast(res.resolved_from_shortcut ? `已解析快捷方式：${res.process_name}` : `已识别进程名：${res.process_name}`);
+    }
+  } catch (e) {
+    if (!silent) showFormErr("page-err", e.message || "解析路径失败");
+  }
+}
+
 function onEnvModeChange() {
   const mode = document.getElementById("pg-env-mode").value;
   document.getElementById("pg-reuse-wrap").style.display = mode === "reuse_account" ? "block" : "none";
@@ -1619,6 +1738,10 @@ async function openPageModal(accId = null) {
     document.getElementById("pg-profile-dir").value = existing.profile_dir || "";
     document.getElementById("pg-title-kws").value = "";
     document.getElementById("pg-process-name").value = existing.process_name || "";
+    document.getElementById("pg-exec-path").value = existing.executable_path || "";
+    document.getElementById("pg-app-args").value = Array.isArray(existing.app_args) ? existing.app_args.join(" ") : (existing.app_args || "");
+    document.getElementById("pg-proxy-inject").checked = existing.executable_path ? Boolean(existing.proxy_inject) : true;
+    renderScannedAppsSelect(scannedAppsCache);
     document.getElementById("pg-subtitle").value = existing.subtitle || "";
     document.getElementById("pg-flag").value = existing.flag || "🌐";
     document.getElementById("pg-badge").value = existing.badge || "独立页面";
@@ -1635,6 +1758,10 @@ async function openPageModal(accId = null) {
     document.getElementById("pg-profile-dir").value = "";
     document.getElementById("pg-title-kws").value = "";
     document.getElementById("pg-process-name").value = "";
+    document.getElementById("pg-exec-path").value = "";
+    document.getElementById("pg-app-args").value = "";
+    document.getElementById("pg-proxy-inject").checked = true;
+    renderScannedAppsSelect(scannedAppsCache);
     document.getElementById("pg-subtitle").value = "";
     document.getElementById("pg-flag").value = "🌐";
     document.getElementById("pg-badge").value = "独立页面";
@@ -1667,9 +1794,12 @@ async function savePageConfig() {
     user_data_dir: document.getElementById("pg-user-data-dir").value.trim(),
     profile_dir: document.getElementById("pg-profile-dir").value.trim(),
     process_name: document.getElementById("pg-process-name").value.trim(),
+    executable_path: document.getElementById("pg-exec-path").value.trim(),
+    app_args: document.getElementById("pg-app-args").value.trim(),
+    proxy_inject: Boolean(document.getElementById("pg-proxy-inject").checked),
     subtitle: document.getElementById("pg-subtitle").value.trim(),
     flag: document.getElementById("pg-flag").value.trim() || "🌐",
-    badge: document.getElementById("pg-badge").value.trim() || "独立页面",
+    badge: document.getElementById("pg-badge").value.trim() || (mode === "app" ? (document.getElementById("pg-exec-path").value.trim() && document.getElementById("pg-proxy-inject").checked ? "代理托管" : "桌面应用") : "独立页面"),
     taskbar_num: document.getElementById("pg-tb-num").value.trim(),
     taskbar_sub: document.getElementById("pg-tb-sub").value.trim(),
   };
@@ -2026,7 +2156,7 @@ function renderClashMatrix() {
         <td>
           <div class="card-acts">
             ${c.managed ? `<button class="mini-btn" onclick="focusChannelSettings('${esc(c.id)}')">参数</button>` : ""}
-            <button class="mini-btn primary" onclick="openAccount('${esc(a.id)}')">${a.running ? "切前" : "打开"}</button>
+            <button class="mini-btn primary" onclick="openAccount('${esc(a.id)}')">${a.running ? "切前" : (a.kind === "app" && a.executable_path ? "启动" : "打开")}</button>
           </div>
         </td>
       </tr>
@@ -2502,7 +2632,7 @@ async function saveChannelYaml() {
 
 let updateBannerDismissed = false;
 
-let currentReleaseUrl = "https://github.com/AllenHel/ary-ProxyMax/releases";
+let currentReleaseUrl = "https://github.com/AllenHel/RouteDeck/releases";
 
 function openSafeUrl(url) {
   const u = String(url || "").trim();
@@ -2511,7 +2641,7 @@ function openSafeUrl(url) {
 
 function openReleaseNotesModal() {
   const upd = (state && state.update_info) || {};
-  currentReleaseUrl = upd.release_url || "https://github.com/AllenHel/ary-ProxyMax/releases";
+  currentReleaseUrl = upd.release_url || "https://github.com/AllenHel/RouteDeck/releases";
   document.getElementById("rn-title").textContent = upd.latest_version
     ? `发现新版本 v${upd.latest_version}`
     : "版本更新说明";

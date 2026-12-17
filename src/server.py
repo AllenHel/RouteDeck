@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""ary-ProxyMax 一体化总控面板与 API 服务（仅监听本机回环地址）。"""
+"""RouteDeck 一体化总控面板与 API 服务（仅监听本机回环地址）。"""
 
 import http.server
 import importlib.util
@@ -30,7 +30,7 @@ _MUTEX_HANDLE = None
 _LOCK_FILE_FP = None
 
 
-def _acquire_single_instance_mutex(name: str = "Global\\AryProxyMaxServer") -> bool:
+def _acquire_single_instance_mutex(name: str = "Global\\RouteDeckServer") -> bool:
     global _MUTEX_HANDLE, _LOCK_FILE_FP
     if IS_WINDOWS:
         try:
@@ -226,6 +226,9 @@ def make_handler(engine: GuardEngine):
                     self._send_json(self._build_full_status())
                 elif path == "/api/config/options":
                     self._send_json(config_manager.get_config_options())
+                elif path == "/api/apps/scan":
+                    res = config_manager.scan_desktop_apps()
+                    self._send_json(res, 200 if res.get("ok") else 500)
                 elif path == "/api/subscriptions":
                     res = config_manager.list_all_subscriptions()
                     self._send_json(res, 200 if res.get("ok") else 400)
@@ -311,6 +314,10 @@ def make_handler(engine: GuardEngine):
                 elif path == "/api/accounts":
                     body = self._read_body()
                     res = config_manager.create_account(body, engine=engine)
+                    self._send_json(res, 200 if res.get("ok") else 400)
+                elif path == "/api/apps/resolve":
+                    body = self._read_body()
+                    res = config_manager.resolve_desktop_app_path(str(body.get("path") or ""))
                     self._send_json(res, 200 if res.get("ok") else 400)
                 elif path.startswith("/api/channel/") and path.endswith("/delay"):
                     ch_id = urllib.parse.unquote(path.split("/")[3])

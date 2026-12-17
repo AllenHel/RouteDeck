@@ -6,6 +6,7 @@ from datetime import datetime
 import json
 import os
 from pathlib import Path
+import plistlib
 import re
 import shutil
 import socket
@@ -1797,14 +1798,67 @@ def _resolve_account_env(
     ).strip()
 
     if env_mode == "app":
-        pname = str(payload.get("process_name") or (existing_acc or {}).get("process_name") or "").strip()
+        has_exec_field = "executable_path" in payload
+        raw_exec = str(
+            payload.get("executable_path")
+            if has_exec_field
+            else ((existing_acc or {}).get("executable_path") or "")
+        ).strip()
+        exec_path = ""
+        resolved_pname = ""
+        resolved_args: list[str] = []
+
+        if raw_exec:
+            low_exec = raw_exec.strip().strip('"').strip("'").lower()
+            if low_exec.endswith(".lnk") or low_exec.endswith(".app"):
+                res = resolve_desktop_app_path(raw_exec)
+                if not res.get("ok"):
+                    return {}, str(res.get("error") or "无法解析所填软件路径")
+                exec_path = str(res.get("executable_path") or "").strip()
+                resolved_pname = str(res.get("process_name") or "").strip()
+                resolved_args = list(res.get("app_args") or [])
+            else:
+                exec_path = config._normalize_exec_path_str(raw_exec)
+                resolved_pname = Path(exec_path).name if exec_path else ""
+
+        explicit_pname = str(payload.get("process_name") or "").strip()
+        if explicit_pname:
+            pname = explicit_pname
+        elif resolved_pname and (has_exec_field or not (existing_acc or {}).get("process_name")):
+            pname = resolved_pname
+        else:
+            pname = str((existing_acc or {}).get("process_name") or "").strip()
+
         if not pname:
-            return {}, "绑定桌面软件时请填写进程名（例如 Antigravity.exe）"
-        return {
+            return {}, "绑定桌面软件时请填写进程名或程序路径（例如 Antigravity.exe）"
+
+        if "app_args" in payload:
+            app_args = config.normalize_app_args(payload.get("app_args"))
+        elif resolved_args:
+            app_args = resolved_args
+        else:
+            app_args = config.normalize_app_args((existing_acc or {}).get("app_args"))
+
+        if "proxy_inject" in payload:
+            proxy_inject = bool(payload.get("proxy_inject")) and bool(exec_path)
+        elif has_exec_field:
+            proxy_inject = bool(exec_path)
+        elif existing_acc and "proxy_inject" in existing_acc:
+            proxy_inject = bool(existing_acc.get("proxy_inject")) and bool(exec_path)
+        else:
+            proxy_inject = bool(exec_path)
+
+        out = {
             "kind": "app",
             "env_mode": "app",
             "process_name": pname,
-        }, None
+        }
+        if exec_path:
+            out["executable_path"] = exec_path
+            out["proxy_inject"] = proxy_inject
+        if app_args:
+            out["app_args"] = app_args
+        return out, None
 
     base_profiles = profiles_base_dir or (Path.home() / "ChromeProfiles")
     if env_mode == "isolated":
@@ -1905,8 +1959,16 @@ def create_account(
         taskbar_border = str(payload.get("taskbar_border") or matched_preset["taskbar_border"])
 
         start_url = config.normalize_start_url(payload.get("start_url"))
-        subtitle = str(payload.get("subtitle") or (f"默认打开：{start_url}" if start_url else f"{ch.get('label', channel_id)}独立页面")).strip()
-        badge = str(payload.get("badge") or ("桌面应用" if env_fields["kind"] == "app" else "独立页面")).strip()
+        default_sub = (
+            (f"已托管代理 · 走 {ch.get('label', channel_id)}" if env_fields.get("proxy_inject") else f"仅窗口置顶 · {env_fields.get('process_name', '')}")
+            if env_fields["kind"] == "app"
+            else (f"默认打开：{start_url}" if start_url else f"{ch.get('label', channel_id)}独立页面")
+        )
+        subtitle = str(payload.get("subtitle") or default_sub).strip()
+        badge = str(
+            payload.get("badge")
+            or (("代理托管" if env_fields.get("proxy_inject") else "桌面应用") if env_fields["kind"] == "app" else "独立页面")
+        ).strip()
         badge_type = str(payload.get("badge_type") or "info")
         if badge_type not in ("info", "ok", "warn"):
             badge_type = "info"
@@ -2077,6 +2139,8 @@ def delete_account(
 
         raw["accounts"] = [a for a in accounts_list if a.get("id") != acc_id]
         save_raw_config(raw, config_file)
+        if config_file is None:
+            config.clear_managed_app_record(acc_id)
         if engine is not None:
             engine.reload_from_config()
         config.append_log(f"已从面板移除页面「{target.get('name', acc_id)}」（浏览器资料已安全保留）")
@@ -2084,6 +2148,253 @@ def delete_account(
             "ok": True,
             "message": f"已移除页面「{target.get('name', acc_id)}」（本地浏览器资料已安全保留在硬盘上）",
         }
+
+
+def _default_win_shortcut_resolver(lnk_path: Path) -> dict:
+    ps_script = (
+        "$wsh = New-Object -ComObject WScript.Shell; "
+        "$sc = $wsh.CreateShortcut($env:RD_LNK_PATH); "
+        "@{ target = [string]$sc.TargetPath; args = [string]$sc.Arguments } | ConvertTo-Json -Compress"
+    )
+    env = dict(os.environ)
+    env["RD_LNK_PATH"] = str(lnk_path)
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+    out = subprocess.check_output(
+        ["powershell", "-NoProfile", "-Command", ps_script],
+        env=env,
+        timeout=5,
+        stderr=subprocess.DEVNULL,
+        creationflags=creationflags,
+    ).decode("utf-8", errors="ignore").strip()
+    if not out:
+        return {}
+    parsed = json.loads(out)
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _read_macos_app_bundle(app_path: Path) -> tuple[str, str, str]:
+    """读取 macOS .app 包的 Info.plist，返回 (display_name, process_name, binary_path)。"""
+    display_name = app_path.stem
+    process_name = app_path.stem
+    binary_path = ""
+    info_plist = app_path / "Contents" / "Info.plist"
+    if info_plist.is_file():
+        try:
+            with info_plist.open("rb") as fp:
+                plist = plistlib.load(fp)
+            if isinstance(plist, dict):
+                display_name = str(
+                    plist.get("CFBundleDisplayName")
+                    or plist.get("CFBundleName")
+                    or app_path.stem
+                ).strip()
+                exec_name = str(plist.get("CFBundleExecutable") or "").strip()
+                if exec_name:
+                    process_name = exec_name
+                    binary_path = str(app_path / "Contents" / "MacOS" / exec_name)
+        except Exception:
+            pass
+    return display_name, process_name, binary_path
+
+
+def resolve_desktop_app_path(
+    raw_path: str,
+    platform_name: str = config.PLATFORM_NAME,
+    shortcut_resolver: Optional[Callable[[Path], dict]] = None,
+) -> dict:
+    """解析桌面软件可执行文件、Windows 快捷方式(.lnk)或 macOS 应用包(.app)。"""
+    cleaned = config._normalize_exec_path_str(raw_path)
+    if not cleaned:
+        return {"ok": False, "error": "请输入软件路径或快捷方式路径"}
+
+    p = Path(cleaned)
+    low = cleaned.lower()
+
+    if platform_name == "windows" and low.endswith(".lnk"):
+        if not p.exists():
+            return {"ok": False, "error": f"未找到快捷方式文件：{cleaned}"}
+        resolver = shortcut_resolver or _default_win_shortcut_resolver
+        try:
+            info = resolver(p) or {}
+        except Exception as exc:
+            return {"ok": False, "error": f"解析快捷方式失败：{exc}"}
+        target = config._normalize_exec_path_str(str(info.get("target") or info.get("TargetPath") or ""))
+        if not target:
+            return {"ok": False, "error": "该快捷方式未指向有效的本地程序路径"}
+        args = config.normalize_app_args(info.get("args") or info.get("Arguments") or "", is_windows=True)
+        tp = Path(target)
+        return {
+            "ok": True,
+            "executable_path": target,
+            "process_name": tp.name,
+            "name": p.stem,
+            "app_args": args,
+            "exists": tp.exists(),
+            "resolved_from_shortcut": True,
+        }
+
+    if platform_name == "macos" and low.endswith(".app"):
+        display_name, process_name, binary_path = _read_macos_app_bundle(p)
+        return {
+            "ok": True,
+            "executable_path": str(p),
+            "launch_binary": binary_path,
+            "process_name": process_name,
+            "name": display_name,
+            "app_args": [],
+            "exists": p.exists(),
+            "resolved_from_shortcut": False,
+        }
+
+    return {
+        "ok": True,
+        "executable_path": cleaned,
+        "process_name": p.name,
+        "name": p.stem,
+        "app_args": [],
+        "exists": p.exists(),
+        "resolved_from_shortcut": False,
+    }
+
+
+def scan_desktop_apps(limit: int = 80, platform_name: str = config.PLATFORM_NAME) -> dict:
+    """扫描本机正在运行的桌面软件与桌面/开始菜单/应用程序目录中的可用软件。"""
+    apps: list[dict] = []
+    seen_paths: set[str] = set()
+
+    if platform_name == "windows":
+        ps_script = r"""
+$OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+[Console]::OutputEncoding = $OutputEncoding
+$ErrorActionPreference = 'SilentlyContinue'
+$excludedExe = @('explorer.exe','chrome.exe','msedge.exe','python.exe','pythonw.exe','pwsh.exe','powershell.exe','cmd.exe','conhost.exe','applicationframehost.exe','systemsettings.exe')
+$items = New-Object System.Collections.Generic.List[object]
+
+Get-Process | Where-Object { $_.MainWindowTitle -ne '' -and $_.Path } | ForEach-Object {
+  $p = [string]$_.Path
+  $name = [System.IO.Path]::GetFileName($p)
+  if ($p -notmatch '\\Windows\\' -and ($excludedExe -notcontains $name.ToLower())) {
+    $items.Add([pscustomobject]@{
+      name = [System.IO.Path]::GetFileNameWithoutExtension($name)
+      process_name = $name
+      executable_path = $p
+      app_args = ''
+      source = 'running'
+      source_label = '正在运行'
+    })
+  }
+}
+
+$wsh = New-Object -ComObject WScript.Shell
+$lnkRoots = @(
+  "$env:USERPROFILE\Desktop",
+  "$env:PUBLIC\Desktop",
+  "$env:APPDATA\Microsoft\Windows\Start Menu\Programs",
+  "$env:ProgramData\Microsoft\Windows\Start Menu\Programs"
+)
+foreach ($root in $lnkRoots) {
+  if (-not (Test-Path $root)) { continue }
+  Get-ChildItem $root -Recurse -Filter '*.lnk' -ErrorAction SilentlyContinue | ForEach-Object {
+    $base = $_.BaseName
+    if ($base -match 'uninstall|卸载|readme|help|更新|修复') { return }
+    $sc = $wsh.CreateShortcut($_.FullName)
+    $tgt = [string]$sc.TargetPath
+    if (-not $tgt -or ($tgt -notmatch '\.exe$') -or -not (Test-Path $tgt)) { return }
+    $exeName = [System.IO.Path]::GetFileName($tgt)
+    if ($tgt -match '\\Windows\\' -or ($excludedExe -contains $exeName.ToLower())) { return }
+    $items.Add([pscustomobject]@{
+      name = $base
+      process_name = $exeName
+      executable_path = $tgt
+      app_args = [string]$sc.Arguments
+      source = 'shortcut'
+      source_label = '快捷方式'
+    })
+  }
+}
+$items | ConvertTo-Json -Compress
+"""
+        try:
+            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+            out = subprocess.check_output(
+                ["powershell", "-NoProfile", "-Command", ps_script],
+                timeout=8,
+                stderr=subprocess.DEVNULL,
+                creationflags=creationflags,
+            ).decode("utf-8", errors="ignore").strip()
+            raw_items = json.loads(out) if out else []
+            if isinstance(raw_items, dict):
+                raw_items = [raw_items]
+            for it in raw_items or []:
+                ep = str(it.get("executable_path") or "").strip()
+                if not ep:
+                    continue
+                key = ep.lower()
+                if key in seen_paths:
+                    continue
+                seen_paths.add(key)
+                apps.append({
+                    "name": str(it.get("name") or Path(ep).stem),
+                    "process_name": str(it.get("process_name") or Path(ep).name),
+                    "executable_path": ep,
+                    "app_args": config.normalize_app_args(it.get("app_args"), is_windows=True),
+                    "source": str(it.get("source") or "shortcut"),
+                    "source_label": str(it.get("source_label") or "快捷方式"),
+                })
+        except Exception as exc:
+            return {"ok": False, "error": f"扫描本机软件失败：{exc}", "apps": []}
+
+    elif platform_name == "macos":
+        running_tokens: set[str] = set()
+        try:
+            ps_out = subprocess.check_output(
+                ["ps", "-axo", "comm="],
+                timeout=3,
+                stderr=subprocess.DEVNULL,
+            ).decode("utf-8", errors="ignore")
+            for line in ps_out.splitlines():
+                cmd = line.strip().lower()
+                if cmd:
+                    running_tokens.add(cmd)
+                    running_tokens.add(Path(cmd).name)
+        except Exception:
+            pass
+
+        app_dirs = [Path("/Applications"), Path.home() / "Applications"]
+        running_items: list[dict] = []
+        installed_items: list[dict] = []
+        for adir in app_dirs:
+            if not adir.is_dir():
+                continue
+            for entry in sorted(adir.iterdir(), key=lambda x: x.name.lower()):
+                if entry.suffix.lower() != ".app" or not entry.is_dir():
+                    continue
+                key = str(entry).lower()
+                if key in seen_paths:
+                    continue
+                seen_paths.add(key)
+                dname, pname, bpath = _read_macos_app_bundle(entry)
+                if pname.lower() in ("google chrome", "safari", "python3"):
+                    continue
+                is_run = (
+                    (bpath.lower() in running_tokens if bpath else False)
+                    or (pname.lower() in running_tokens)
+                )
+                item = {
+                    "name": dname,
+                    "process_name": pname,
+                    "executable_path": str(entry),
+                    "app_args": [],
+                    "source": "running" if is_run else "application",
+                    "source_label": "正在运行" if is_run else "应用程序",
+                }
+                if is_run:
+                    running_items.append(item)
+                else:
+                    installed_items.append(item)
+        apps = running_items + installed_items
+
+    return {"ok": True, "apps": apps[:max(1, int(limit))]}
 
 
 def scan_default_chrome_profiles(chrome_user_data: Optional[Path] = None) -> list[dict]:

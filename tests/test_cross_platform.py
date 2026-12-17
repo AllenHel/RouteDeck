@@ -140,11 +140,11 @@ class TestMacWindowManagerLogic(unittest.TestCase):
 class TestMacMenubarAndScripts(unittest.TestCase):
     def test_format_menubar_summary_states(self):
         empty_res = format_menubar_summary({})
-        self.assertEqual(empty_res["title"], "⚪ PM")
+        self.assertEqual(empty_res["title"], "⚪ RD")
 
         # 缺失 overall 时应返回未知灰色，绝不默认假绿灯
         no_overall = format_menubar_summary({"channels": {}, "accounts": []})
-        self.assertEqual(no_overall["title"], "⚪ PM")
+        self.assertEqual(no_overall["title"], "⚪ RD")
 
         # 使用真实 /api/status 字段（overall / actual_ip / locked_ip / killed）
         sample = {
@@ -161,7 +161,7 @@ class TestMacMenubarAndScripts(unittest.TestCase):
             ],
         }
         res = format_menubar_summary(sample)
-        self.assertEqual(res["title"], "🔴 PM")
+        self.assertEqual(res["title"], "🔴 RD")
         self.assertEqual(len(res["channels"]), 2)
         self.assertIn("203.0.113.10", res["channels"][0]["text"])
         self.assertIn("198.51.100.20", res["channels"][1]["text"])
@@ -178,8 +178,92 @@ class TestMacMenubarAndScripts(unittest.TestCase):
             "accounts": [],
         }
         res_k = format_menubar_summary(killed_sample)
-        self.assertEqual(res_k["title"], "🔴 PM")
+        self.assertEqual(res_k["title"], "🔴 RD")
         self.assertIn("已熔断停流", res_k["channels"][0]["text"])
+
+    def test_mac_managed_app_launch_and_strict_anti_leak(self):
+        import plistlib
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            app_bundle = root / "DemoDesktop.app"
+            macos_dir = app_bundle / "Contents" / "MacOS"
+            fw_dir = app_bundle / "Contents" / "Frameworks" / "Electron Framework.framework"
+            macos_dir.mkdir(parents=True)
+            fw_dir.mkdir(parents=True)
+            bin_file = macos_dir / "DemoDesktop"
+            bin_file.write_bytes(b"#!/bin/sh\n")
+            with (app_bundle / "Contents" / "Info.plist").open("wb") as fp:
+                plistlib.dump({"CFBundleExecutable": "DemoDesktop", "CFBundleDisplayName": "DemoDesktop"}, fp)
+
+            rec_file = root / "managed_apps.json"
+            acc = {
+                "id": "mac_app_demo",
+                "name": "Mac桌面端",
+                "region": "日本",
+                "channel": "jp",
+                "port": 17893,
+                "kind": "app",
+                "process_name": "DemoDesktop",
+                "executable_path": str(app_bundle),
+                "app_args": ["--lang=ja"],
+                "proxy_inject": True,
+            }
+
+            # 1. 外部已启动但无托管记录 -> 严格防裸连拦截
+            r_ext = launch_or_focus(
+                "mac_app_demo",
+                port_check_fn=lambda _p: True,
+                records_file=rec_file,
+                accounts=[acc],
+                ps_reader=lambda: {9001: f"{bin_file}"},
+                win_enum_fn=lambda _pids: [],
+            )
+            self.assertFalse(r_ext["ok"])
+            self.assertIn("防裸连已拦截", r_ext["error"])
+
+            # 2. 未运行时从后台带代理拉起并注入环境变量与 Electron 参数
+            captured = {}
+
+            class _FakeMacProc:
+                pid = 8877
+
+            def _fake_popen(cmd, **kwargs):
+                captured["cmd"] = cmd
+                captured["env"] = kwargs.get("env") or {}
+                return _FakeMacProc()
+
+            r_launch = launch_or_focus(
+                "mac_app_demo",
+                channel_snapshot={"jp": {"status": "ok", "killed": False}},
+                port_check_fn=lambda _p: True,
+                popen_fn=_fake_popen,
+                records_file=rec_file,
+                accounts=[acc],
+                ps_reader=lambda: {},
+                win_enum_fn=lambda _pids: [],
+            )
+            self.assertTrue(r_launch["ok"])
+            self.assertEqual(captured["cmd"][0], str(bin_file))
+            self.assertIn("--proxy-server=http://127.0.0.1:17893", captured["cmd"])
+            self.assertEqual(captured["env"]["HTTP_PROXY"], "http://127.0.0.1:17893")
+            saved = cfg_mod.load_managed_app_records(rec_file)
+            self.assertEqual(saved["mac_app_demo"]["port"], 17893)
+            self.assertIn(8877, saved["mac_app_demo"]["tracked_pids"])
+
+            # 3. 切到新端口后旧进程仍在运行 -> port_mismatch 拦截
+            acc_new_port = {**acc, "port": 17894}
+            r_mismatch = launch_or_focus(
+                "mac_app_demo",
+                port_check_fn=lambda _p: True,
+                records_file=rec_file,
+                accounts=[acc_new_port],
+                ps_reader=lambda: {8877: f"{bin_file}"},
+                win_enum_fn=lambda _pids: [],
+            )
+            self.assertFalse(r_mismatch["ok"])
+            self.assertIn("旧端口 17893", r_mismatch["error"])
 
     def test_mac_drawer_frame_coordinate_conversion(self):
         from src.mac_menubar import compute_mac_drawer_frame
