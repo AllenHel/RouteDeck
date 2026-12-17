@@ -1,40 +1,68 @@
 ﻿# ary-ProxyMax · 通用幂等启动脚本（基于 config.local.json 或 config.example.json 自动探测路径与通道）
-$ErrorActionPreference = 'SilentlyContinue'
+$ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
+$logsDir = Join-Path $root 'logs'
+New-Item -ItemType Directory -Path $logsDir -Force | Out-Null
 
-$cfgPath = Join-Path $root 'config.local.json'
-if (-not (Test-Path $cfgPath)) {
-  $cfgPath = Join-Path $root 'config.example.json'
+$localCfgPath = Join-Path $root 'config.local.json'
+if (Test-Path $localCfgPath) {
+  try {
+    $cfg = Get-Content $localCfgPath -Raw -Encoding UTF8 | ConvertFrom-Json
+  } catch {
+    Write-Error "本地配置文件 config.local.json 格式非法，请检查 JSON 括号与逗号：$($_.Exception.Message)"
+    exit 1
+  }
+} else {
+  $exampleCfgPath = Join-Path $root 'config.example.json'
+  if (-not (Test-Path $exampleCfgPath)) {
+    Write-Error "未找到 config.local.json 或 config.example.json。"
+    exit 1
+  }
+  $cfg = Get-Content $exampleCfgPath -Raw -Encoding UTF8 | ConvertFrom-Json
 }
-$cfg = Get-Content $cfgPath -Raw -Encoding UTF8 | ConvertFrom-Json
 
-# 自动探测 Pythonw
+# 自动探测 Pythonw（优先使用项目内置 .venv）
 $pywCandidates = @(
+  (Join-Path $root '.venv\Scripts\pythonw.exe'),
   (Get-Command pythonw.exe -ErrorAction SilentlyContinue).Source,
   "$env:LOCALAPPDATA\Programs\Python\Python313\pythonw.exe",
   "$env:LOCALAPPDATA\Programs\Python\Python312\pythonw.exe",
   "$env:LOCALAPPDATA\Programs\Python\Python311\pythonw.exe",
+  (Join-Path $root '.venv\Scripts\python.exe'),
   (Get-Command python.exe -ErrorAction SilentlyContinue).Source
 )
 $pyw = $pywCandidates | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
 if (-not $pyw) {
-  Write-Error "未找到 Python 运行时，请先安装 Python 3.11+。"
+  Write-Error "未找到 Python 运行时，请先安装 Python 3.11+ 或运行 scripts\install_win.ps1。"
   exit 1
 }
 
 # 自动探测 Mihomo 内核
-$mihomoConfigured = if ($cfg.paths.mihomo_exe) { [Environment]::ExpandEnvironmentVariables($cfg.paths.mihomo_exe) } else { "" }
+$mihomoConfigured = if ($cfg.paths -and $cfg.paths.mihomo_exe) { [Environment]::ExpandEnvironmentVariables($cfg.paths.mihomo_exe) } else { "" }
 $mihomoCandidates = @(
   $mihomoConfigured,
   "C:\Program Files\Clash Verge\verge-mihomo.exe",
   "C:\Program Files\Clash Verge\clash-verge-mihomo.exe",
   "$env:LOCALAPPDATA\Programs\Clash Verge\verge-mihomo.exe",
+  "C:\Program Files\Clash Party\resources\sidecar\mihomo.exe",
+  "$env:LOCALAPPDATA\Programs\Clash Party\resources\sidecar\mihomo.exe",
+  "C:\Program Files\Mihomo Party\resources\sidecar\mihomo.exe",
+  "$env:LOCALAPPDATA\Programs\Mihomo Party\resources\sidecar\mihomo.exe",
   "$env:LOCALAPPDATA\Programs\mihomo\mihomo.exe"
 )
 $mihomo = $mihomoCandidates | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
 
 function Test-PortListening($port) {
   (Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue) -ne $null
+}
+
+function Test-PanelHealth($port) {
+  try {
+    $res = Invoke-RestMethod -Uri ("http://127.0.0.1:{0}/api/health" -f $port) -TimeoutSec 2 -ErrorAction Stop
+    return ($res.ok -eq $true -and $res.service -eq 'ary-ProxyMax')
+  } catch {
+    return $false
+  }
 }
 
 function Start-HiddenDetached {
@@ -67,6 +95,7 @@ if ($mihomo) {
     $yamlPath = if ([System.IO.Path]::IsPathRooted($relCfg)) { $relCfg } else { Join-Path $root $relCfg }
     $rtDir = Split-Path -Parent $yamlPath
     if ((Test-Path $yamlPath) -and (-not (Test-PortListening $port))) {
+      New-Item -ItemType Directory -Path $rtDir -Force | Out-Null
       $logPath = Join-Path $rtDir 'run.log'
       Start-HiddenDetached -FilePath $mihomo -ArgumentList @('-d', $rtDir, '-f', $yamlPath) -WorkingDirectory $rtDir -LogPath $logPath
       for ($i = 0; $i -lt 15; $i++) {
@@ -77,19 +106,34 @@ if ($mihomo) {
   }
 }
 
-# 2. 拉起总控面板服务
-$panelPort = if ($cfg.panel.port) { [int]$cfg.panel.port } else { 7788 }
-if (-not (Test-PortListening $panelPort)) {
-  Start-HiddenDetached -FilePath $pyw -ArgumentList @('-m', 'src.server') -WorkingDirectory $root
-  for ($i = 0; $i -lt 20; $i++) {
-    if (Test-PortListening $panelPort) { break }
+# 2. 拉起总控面板服务（记录启动日志并核验健康接口）
+$panelPort = if ($cfg.panel -and $cfg.panel.port) { [int]$cfg.panel.port } else { 7788 }
+$serverLog = Join-Path $logsDir 'server_startup.log'
+if (Test-PortListening $panelPort) {
+  if (-not (Test-PanelHealth $panelPort)) {
+    Write-Error "端口 $panelPort 已被其他程序占用（非 ary-ProxyMax 服务），请在 config.local.json 修改 panel.port 或释放该端口。"
+    exit 1
+  }
+} else {
+  Start-HiddenDetached -FilePath $pyw -ArgumentList @('-m', 'src.server') -WorkingDirectory $root -LogPath $serverLog
+  $healthy = $false
+  for ($i = 0; $i -lt 25; $i++) {
+    if (Test-PanelHealth $panelPort) {
+      $healthy = $true
+      break
+    }
     Start-Sleep -Milliseconds 200
+  }
+  if (-not $healthy) {
+    Write-Error "总控后台启动未就绪，请检查日志：$serverLog（常见原因：缺少 PyYAML/Pillow 依赖，请运行 scripts\install_win.ps1）。"
+    exit 1
   }
 }
 
 # 3. 拉起屏幕右侧悬浮状态条
-$dockRunning = Get-CimInstance Win32_Process -Filter "Name LIKE 'python%'" |
+$dockRunning = Get-CimInstance Win32_Process -Filter "Name LIKE 'python%'" -ErrorAction SilentlyContinue |
   Where-Object { $_.CommandLine -match 'src\.floating_dock' }
 if (-not $dockRunning) {
-  Start-HiddenDetached -FilePath $pyw -ArgumentList @('-m', 'src.floating_dock') -WorkingDirectory $root
+  $dockLog = Join-Path $logsDir 'dock_startup.log'
+  Start-HiddenDetached -FilePath $pyw -ArgumentList @('-m', 'src.floating_dock') -WorkingDirectory $root -LogPath $dockLog
 }

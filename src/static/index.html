@@ -334,7 +334,7 @@
   <div class="topbar">
     <div class="brand">
       <h1>ary-ProxyMax 总控台</h1>
-      <span id="ver-badge" class="ver-badge" onclick="checkUpdateNow()" title="点击检查最新版本">v1.2.0</span>
+      <span id="ver-badge" class="ver-badge" onclick="checkUpdateNow()" title="点击检查最新版本">v1.2.1</span>
       <span id="overall-pill" class="pill ok"><span class="dot"></span><span id="overall-text">检查中...</span></span>
       <div class="view-tabs">
         <button id="vtab-dashboard" class="view-tab active" onclick="switchMainView('dashboard')">总控看板</button>
@@ -653,7 +653,7 @@
       <option value="reuse_account">复用已有页面环境（共享登录态，不同网址互不冲突）</option>
       <option value="custom_dir">手动指定已有浏览器目录</option>
       <option value="chrome_profile">使用电脑默认 Chrome 分身</option>
-      <option value="app">绑定桌面软件（非浏览器）</option>
+      <option value="app">绑定桌面软件（仅窗口置顶，不接管该软件流量）</option>
     </select>
 
     <div id="pg-reuse-wrap" style="display:none;">
@@ -685,6 +685,7 @@
     <div id="pg-app-wrap" style="display:none;">
       <span class="field-lbl">桌面软件进程名 *</span>
       <input type="text" id="pg-process-name" placeholder="例如：Antigravity.exe">
+      <div class="form-hint" style="color:#fcd34d;">注意：绑定桌面软件仅用于悬浮窗/总控台置顶切窗，不接管该软件的网络代理流量；如需走代理请在软件内自行设置本地代理端口。</div>
     </div>
 
     <div class="field-row">
@@ -854,6 +855,22 @@
   </div>
 </div>
 
+<!-- 版本更新说明弹层（纯文本渲染防注入） -->
+<div id="release-notes-modal" class="modal-bg">
+  <div class="modal" style="width:520px;">
+    <h3 id="rn-title">版本更新说明</h3>
+    <div id="rn-meta" class="sub-meta" style="margin-bottom:10px;"></div>
+    <pre id="rn-body" style="max-height:260px;overflow-y:auto;background:rgba(15,23,42,0.8);border:1px solid var(--border);border-radius:8px;padding:12px;font-size:12px;line-height:1.55;white-space:pre-wrap;word-break:break-word;margin:0 0 10px;"></pre>
+    <div class="form-hint">
+      升级方式：Git 克隆用户可执行 <span class="mono">git pull --ff-only</span>；GitHub 压缩包下载用户解压覆盖程序文件即可（请保留 <span class="mono">config.local.json</span>、<span class="mono">runtime/</span>、<span class="mono">state.json</span>）。
+    </div>
+    <div class="modal-actions">
+      <button onclick="closeReleaseNotesModal()">关闭</button>
+      <button class="primary" id="rn-open-btn" onclick="openReleaseUrl()">前往 GitHub 下载</button>
+    </div>
+  </div>
+</div>
+
 <div id="toast" class="toast"></div>
 
 <script>
@@ -866,7 +883,8 @@ let histFilter = "all";
 function esc(s) {
   return String(s == null ? "" : s)
     .replace(/&/g, "&amp;").replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    .replace(/>/g, "&gt;").replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;").replace(/\\/g, "&#92;");
 }
 
 function showToast(msg) {
@@ -883,7 +901,8 @@ async function fetchJson(url, opts) {
   return d;
 }
 
-function statusMeta(st) {
+function statusMeta(st, killed) {
+  if (killed) return { cls: "alert", text: "已熔断停流" };
   if (st === "ok") return { cls: "ok", text: "安全锁定正常" };
   if (st === "warning") return { cls: "warning", text: "线路波动观察中" };
   if (st === "ip_drift") return { cls: "alert", text: "出口 IP 漂移告警" };
@@ -918,7 +937,7 @@ function render() {
     `最近巡检：${state.last_checked_at || "--"}`;
 
   // 版本徽章与更新提醒横幅
-  const curVer = state.version || "1.2.0";
+  const curVer = state.version || "1.2.1";
   const upd = state.update_info || {};
   const verBadge = document.getElementById("ver-badge");
   if (verBadge) {
@@ -932,6 +951,13 @@ function render() {
   }
 
   const bannerNodes = [];
+  if (state.config_error) {
+    bannerNodes.push(`
+      <div class="banner alert">
+        <span>🚨 ${esc(state.config_error)} 请修复 <span class="mono">config.local.json</span> 格式后重试，或点击「＋ 新增页面 / ＋ 新增节点」重新生成配置。</span>
+      </div>
+    `);
+  }
   if (upd.has_update && !updateBannerDismissed) {
     const notesSnippet = upd.release_notes ? ` · ${esc(upd.release_notes.replace(/\s+/g, " ").slice(0, 90))}` : "";
     const relUrl = upd.release_url || "https://github.com/AllenHel/ary-ProxyMax/releases";
@@ -939,8 +965,9 @@ function render() {
       <div class="banner info">
         <span>🚀 发现新版本 <b>v${esc(upd.latest_version)}</b>（当前 v${esc(curVer)}）${notesSnippet}</span>
         <div class="card-acts">
-          <button class="mini-btn primary" onclick="window.open('${esc(relUrl)}', '_blank')">前往 GitHub 更新</button>
-          <button class="mini-btn" onclick="copyGitPullCmd()">复制 git pull 命令</button>
+          <button class="mini-btn primary" onclick="openReleaseNotesModal()">查看更新说明</button>
+          <button class="mini-btn" onclick="openSafeUrl('${esc(relUrl)}')">前往 GitHub</button>
+          <button class="mini-btn" onclick="copyGitPullCmd()">复制 git pull</button>
           <button class="mini-btn" onclick="dismissUpdateBanner()">暂不提醒</button>
         </div>
       </div>
@@ -986,7 +1013,7 @@ function render() {
     const noteBlock = a.kind === "chrome" ? `
       <div class="note-row">
         <span class="${curNote ? "note-text" : "note-empty"}" title="${esc(curNote)}">${curNote ? "📝 " + esc(curNote) : "未填风控/备忘"}</span>
-        <button class="mini-btn" onclick="openNoteModal('${esc(a.id)}', '${esc(a.name).replace(/'/g, "\\'")}')">${curNote ? "修改" : "填写"}</button>
+        <button class="mini-btn" onclick="openNoteModalById('${esc(a.id)}')">${curNote ? "修改" : "填写"}</button>
       </div>` : "";
     const urlLine = a.start_url
       ? `<div class="kv-row"><span>默认网址</span><span class="mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:190px;" title="${esc(a.start_url)}">${esc(a.start_url)}</span></div>`
@@ -1026,17 +1053,17 @@ function render() {
   const chIds = Object.keys(state.channels || {}).filter(cid => (state.channels[cid] || {}).managed);
   document.getElementById("channels-grid").innerHTML = chIds.map(cid => {
     const c = (state.channels || {})[cid] || {};
-    const st = statusMeta(c.status);
+    const st = statusMeta(c.status, c.killed);
     const info = c.ip_info || {};
     const org = info.org || "--";
     const loc = [info.city, info.region, info.country].filter(Boolean).join(", ") || "--";
     const dmap = delaysCache[cid] || {};
-    const nodesHtml = (c.nodes || []).map(n => {
+    const nodesHtml = (c.nodes || []).map((n, nidx) => {
       const isCur = n === c.current_node;
       const ms = dmap[n];
       const msTxt = typeof ms === "number" ? (ms > 0 ? `${ms} ms` : "超时") : "未测速";
       return `
-        <div class="node-item ${isCur ? "active" : ""}" onclick="askSwitch('${esc(cid)}', '${esc(n).replace(/'/g, "\\'")}')">
+        <div class="node-item ${isCur ? "active" : ""}" onclick="askSwitchByIndex('${esc(cid)}', ${nidx})">
           <div class="node-name" title="${esc(n)}">
             ${isCur ? '<span class="tag-cur">当前</span>' : ''}
             <span>${esc(n)}</span>
@@ -1052,6 +1079,10 @@ function render() {
     const modeSwitchBtn = c.supports_residential_mode
       ? `<button onclick="setLockMode('${esc(cid)}', '${nextMode}')">${lockMode === "jp_residential" ? "切回严锁单 IP" : "启用动态真家宽锁区"}</button>`
       : "";
+    const killBtn = c.killed
+      ? `<button class="primary" onclick="toggleKillState('${esc(cid)}', false)">恢复通道</button>`
+      : `<button class="danger-btn" onclick="toggleKillState('${esc(cid)}', true)">熔断断流</button>`;
+    const ksChecked = c.kill_switch ? "checked" : "";
     const srcTag = c.source_type === "manual_proxy" ? "独享代理" : "订阅通道";
 
     return `
@@ -1083,6 +1114,11 @@ function render() {
           <button onclick="testDelays('${esc(cid)}', this)">全节点测速</button>
           <button class="warn-btn" onclick="lockIp('${esc(cid)}')">将当前 IP 设为锁定基准</button>
           ${modeSwitchBtn}
+          ${killBtn}
+          <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;color:var(--muted);cursor:pointer;">
+            <input type="checkbox" ${ksChecked} onchange="setChannelKillSwitch('${esc(cid)}', this.checked)">
+            漂移自动拉闸
+          </label>
           <span class="sub-meta">当前延迟：${c.delay_ms > 0 ? c.delay_ms + " ms" : "--"}</span>
         </div>
         <div class="node-list">${nodesHtml}</div>
@@ -1222,6 +1258,11 @@ async function separateWindows() {
   }
 }
 
+function openNoteModalById(accId) {
+  const acc = ((state && state.accounts) || []).find(a => a.id === accId);
+  openNoteModal(accId, (acc && acc.name) || accId);
+}
+
 function openNoteModal(accId, accName) {
   pendingNoteAcc = accId;
   document.getElementById("note-modal-title").textContent = `填写「${accName}」风控 / 备忘`;
@@ -1315,6 +1356,39 @@ async function setLockMode(chId, mode) {
     await refresh();
   } catch (e) {
     showToast("切换模式失败：" + e.message);
+  }
+}
+
+function askSwitchByIndex(chId, idx) {
+  const ch = (state && state.channels && state.channels[chId]) || {};
+  const nodeName = (ch.nodes || [])[idx];
+  if (nodeName) askSwitch(chId, nodeName);
+}
+
+async function setChannelKillSwitch(chId, enabled) {
+  try {
+    await fetchJson(`/api/channel/${encodeURIComponent(chId)}/kill-switch`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled: !!enabled }),
+    });
+    showToast(enabled ? "已开启 IP 漂移自动熔断拉闸" : "已关闭 IP 漂移自动熔断拉闸");
+    await refresh();
+  } catch (e) {
+    showToast("设置自动熔断失败：" + e.message);
+    await refresh();
+  }
+}
+
+async function toggleKillState(chId, shouldKill) {
+  if (shouldKill && !confirm("确认立即熔断该通道？本地代理端口将停止监听，已打开窗口也会断流。")) return;
+  try {
+    const endpoint = shouldKill ? "kill" : "resume";
+    await fetchJson(`/api/channel/${encodeURIComponent(chId)}/${endpoint}`, { method: "POST" });
+    showToast(shouldKill ? "通道已熔断停流" : "通道已恢复运行");
+    await refresh();
+  } catch (e) {
+    showToast("操作失败：" + e.message);
   }
 }
 
@@ -1989,27 +2063,36 @@ function getFilteredSubProxies() {
   });
 }
 
+let subFilteredCache = [];
+
 function filterAndRenderSubProxies() {
   const pool = document.getElementById("clash-proxy-pool");
   const meta = document.getElementById("clash-pick-meta");
   const filtered = getFilteredSubProxies();
+  subFilteredCache = filtered.slice(0, 300);
   meta.textContent = `筛选 ${filtered.length} / ${subProxiesRaw.length} 条 · 已勾选 ${pickedProxyNames.size} 条`;
   if (!filtered.length) {
     pool.innerHTML = '<div style="padding:16px;text-align:center;color:var(--muted);font-size:12px;">没有符合条件的节点</div>';
     return;
   }
-  pool.innerHTML = filtered.slice(0, 300).map((it, idx) => {
+  pool.innerHTML = subFilteredCache.map((it, idx) => {
     const chk = pickedProxyNames.has(it.name) ? "checked" : "";
     return `
       <label class="proxy-pick-item" style="margin:0;">
         <div class="proxy-pick-left">
-          <input type="checkbox" data-idx="${idx}" ${chk} onchange="togglePickProxy(this, decodeURIComponent('${encodeURIComponent(it.name)}'))">
+          <input type="checkbox" data-idx="${idx}" ${chk} onchange="togglePickProxyByIdx(this, ${idx})">
           <span title="${esc(it.name)}">${esc(it.name)}</span>
         </div>
         <span class="proto-badge">${esc(it.type || "proxy")}</span>
       </label>
     `;
   }).join("");
+}
+
+function togglePickProxyByIdx(cb, idx) {
+  const item = subFilteredCache[idx];
+  if (!item) return;
+  togglePickProxy(cb, item.name);
 }
 
 function togglePickProxy(cb, name) {
@@ -2316,6 +2399,34 @@ async function saveChannelYaml() {
 
 let updateBannerDismissed = false;
 
+let currentReleaseUrl = "https://github.com/AllenHel/ary-ProxyMax/releases";
+
+function openSafeUrl(url) {
+  const u = String(url || "").trim();
+  if (/^https?:\/\//i.test(u)) window.open(u, "_blank", "noopener,noreferrer");
+}
+
+function openReleaseNotesModal() {
+  const upd = (state && state.update_info) || {};
+  currentReleaseUrl = upd.release_url || "https://github.com/AllenHel/ary-ProxyMax/releases";
+  document.getElementById("rn-title").textContent = upd.latest_version
+    ? `发现新版本 v${upd.latest_version}`
+    : "版本更新说明";
+  document.getElementById("rn-meta").textContent =
+    `当前版本：v${(state && state.version) || "1.2.1"} · 检查时间：${upd.checked_at || "--"}`;
+  document.getElementById("rn-body").textContent =
+    (upd.release_notes || "").trim() || "暂无详细更新说明，可前往 GitHub Releases 页面查看完整发布记录。";
+  document.getElementById("release-notes-modal").classList.add("show");
+}
+
+function closeReleaseNotesModal() {
+  document.getElementById("release-notes-modal").classList.remove("show");
+}
+
+function openReleaseUrl() {
+  openSafeUrl(currentReleaseUrl);
+}
+
 function dismissUpdateBanner() {
   updateBannerDismissed = true;
   render();
@@ -2344,7 +2455,7 @@ async function checkUpdateNow() {
     } else if (res.has_update) {
       showToast(`发现新版本 v${res.latest_version}，点击顶部横幅前往更新`);
     } else {
-      showToast(`当前已是最新版本（v${res.current_version || "1.2.0"}）`);
+      showToast(`当前已是最新版本（v${res.current_version || "1.2.1"}）`);
     }
   } catch (e) {
     showToast("检查更新失败：" + e.message);
