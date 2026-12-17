@@ -174,13 +174,16 @@
   .hist-table th { position: sticky; top: 0; background: #162035; color: var(--muted); font-weight: 600; padding: 9px 12px; border-bottom: 1px solid var(--border); }
   .hist-table td { padding: 8px 12px; border-bottom: 1px solid rgba(148, 163, 184, 0.08); }
   .hist-table tr:last-child td { border-bottom: none; }
-  .modal input[type="text"] {
+  .modal input[type="text"],
+  .modal input[type="number"],
+  .modal input[type="password"],
+  .modal select {
     width: 100%; padding: 9px 12px; border-radius: 8px; border: 1px solid var(--border);
-    background: var(--bg); color: var(--text); font-size: 13px; margin-bottom: 14px; outline: none;
+    background: var(--bg); color: var(--text); font-size: 13px; margin-bottom: 12px; outline: none;
   }
-  .modal input[type="text"]:focus { border-color: var(--blue); }
+  .modal input:focus, .modal select:focus { border-color: var(--blue); }
 
-  /* 切换弹窗 */
+  /* 切换与配置弹窗 */
   .modal-mask {
     position: fixed; inset: 0; background: rgba(2, 6, 23, 0.72); display: none;
     align-items: center; justify-content: center; z-index: 999; padding: 16px;
@@ -190,10 +193,133 @@
     width: 100%; max-width: 440px; background: var(--card); border: 1px solid var(--border);
     border-radius: 16px; padding: 20px; box-shadow: 0 24px 60px rgba(0,0,0,0.6);
   }
+  .modal.modal-lg { max-width: 580px; max-height: 90vh; overflow-y: auto; }
   .modal h3 { margin: 0 0 8px; font-size: 17px; }
   .modal p { margin: 0 0 14px; font-size: 13px; color: #cbd5e1; }
-  .modal label { display: flex; align-items: center; gap: 8px; font-size: 13px; margin-bottom: 16px; cursor: pointer; }
-  .modal-actions { display: flex; justify-content: flex-end; gap: 10px; }
+  .modal label.chk-label { display: flex; align-items: center; gap: 8px; font-size: 13px; margin-bottom: 16px; cursor: pointer; }
+  .modal-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 6px; }
+  .field-lbl { display: block; font-size: 12px; color: var(--muted); margin-bottom: 5px; font-weight: 600; }
+  .field-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .inline-group { display: flex; gap: 8px; align-items: stretch; margin-bottom: 12px; }
+  .inline-group input, .inline-group select { margin-bottom: 0 !important; flex: 1; }
+  .tabs-bar { display: flex; gap: 8px; margin-bottom: 14px; }
+  .tab-btn {
+    flex: 1; text-align: center; padding: 8px 10px; border-radius: 9px; font-size: 12px; font-weight: 600;
+    border: 1px solid var(--border); background: var(--bg); color: var(--muted); cursor: pointer;
+  }
+  .tab-btn.active { background: var(--blue-bg); border-color: rgba(56, 189, 248, 0.55); color: #7dd3fc; }
+  .tab-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .swatches { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+  .swatch {
+    width: 26px; height: 26px; border-radius: 7px; cursor: pointer; border: 2px solid transparent;
+    transition: transform 0.12s;
+  }
+  .swatch:hover { transform: scale(1.08); }
+  .swatch.active { border-color: #fff; box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.65); }
+  .preview-box {
+    padding: 10px 12px; border-radius: 8px; background: rgba(11, 16, 27, 0.7);
+    border: 1px solid var(--border); font-size: 12px; color: #cbd5e1; margin-bottom: 12px;
+    max-height: 120px; overflow-y: auto;
+  }
+  .form-err {
+    display: none; padding: 9px 12px; border-radius: 8px; margin-bottom: 12px; font-size: 12px;
+    background: var(--alert-bg); border: 1px solid rgba(239, 68, 68, 0.45); color: #fecaca;
+  }
+  .form-err.show { display: block; }
+  .form-hint { font-size: 11px; color: var(--muted); margin: -6px 0 12px; }
+  .danger-btn { background: rgba(239, 68, 68, 0.14); border-color: rgba(239, 68, 68, 0.35); color: #fca5a5; }
+  .danger-btn:hover:not(:disabled) { border-color: rgba(239, 68, 68, 0.7); }
+  .card-acts { display: flex; gap: 6px; align-items: center; }
+  .unmanaged-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 14px; margin-top: 14px; }
+  .env-tag {
+    display: inline-block; font-size: 11px; padding: 2px 7px; border-radius: 5px;
+    background: rgba(148, 163, 184, 0.12); color: #cbd5e1; margin-right: 4px;
+  }
+
+  /* 顶栏主视图切换页签与简易 Clash 工作台 */
+  .view-tabs {
+    display: inline-flex; gap: 6px; padding: 4px; border-radius: 12px;
+    background: rgba(11, 16, 27, 0.72); border: 1px solid var(--border);
+  }
+  .view-tab {
+    padding: 6px 14px; border-radius: 9px; font-size: 13px; font-weight: 600;
+    border: none; background: transparent; color: var(--muted); cursor: pointer;
+  }
+  .view-tab.active {
+    background: linear-gradient(135deg, #0284c7, #2563eb); color: #fff;
+  }
+  .clash-grid { display: grid; grid-template-columns: 1.05fr 1fr; gap: 16px; margin-top: 16px; }
+  @media (max-width: 1020px) { .clash-grid { grid-template-columns: 1fr; } }
+  .matrix-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 10px; }
+  .matrix-table { width: 100%; border-collapse: collapse; font-size: 12px; text-align: left; }
+  .matrix-table th {
+    background: #162035; color: var(--muted); font-weight: 600;
+    padding: 10px 12px; border-bottom: 1px solid var(--border); white-space: nowrap;
+  }
+  .matrix-table td { padding: 9px 12px; border-bottom: 1px solid rgba(148, 163, 184, 0.08); vertical-align: middle; }
+  .matrix-table tr:last-child td { border-bottom: none; }
+  .matrix-table select {
+    padding: 5px 8px; border-radius: 7px; border: 1px solid var(--border);
+    background: var(--bg); color: var(--text); font-size: 12px; max-width: 220px; outline: none;
+  }
+  .matrix-table select:focus { border-color: var(--blue); }
+  .sub-list { display: flex; flex-direction: column; gap: 6px; max-height: 175px; overflow-y: auto; margin-bottom: 10px; }
+  .sub-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 8px 10px; border-radius: 9px; background: var(--card-2);
+    border: 1px solid var(--border); cursor: pointer; font-size: 12px;
+  }
+  .sub-row.active { border-color: rgba(56, 189, 248, 0.65); background: rgba(56, 189, 248, 0.12); }
+  .sub-src-tag {
+    font-size: 10px; padding: 1px 6px; border-radius: 5px; font-weight: 600;
+    background: rgba(148, 163, 184, 0.18); color: #cbd5e1; white-space: nowrap;
+  }
+  .sub-src-tag.remote { background: var(--blue-bg); color: #7dd3fc; }
+  .proxy-pool {
+    border: 1px solid var(--border); border-radius: 10px; background: rgba(11, 16, 27, 0.55);
+    max-height: 280px; overflow-y: auto; margin-bottom: 10px;
+  }
+  .proxy-pick-item {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 7px 10px; border-bottom: 1px solid rgba(148, 163, 184, 0.08);
+    font-size: 12px; cursor: pointer;
+  }
+  .proxy-pick-item:last-child { border-bottom: none; }
+  .proxy-pick-item:hover { background: rgba(56, 189, 248, 0.08); }
+  .proxy-pick-left { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .proxy-pick-left span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .proto-badge {
+    font-size: 10px; padding: 1px 6px; border-radius: 5px; font-family: Consolas, monospace;
+    background: rgba(148, 163, 184, 0.16); color: #94a3b8; text-transform: uppercase; white-space: nowrap;
+  }
+  .yaml-area {
+    width: 100%; min-height: 360px; padding: 12px; border-radius: 10px;
+    border: 1px solid var(--border); background: #080d16; color: #e2e8f0;
+    font-family: Consolas, "Cascadia Mono", monospace; font-size: 12px; line-height: 1.5;
+    resize: vertical; outline: none; margin-bottom: 10px;
+  }
+  .yaml-area:focus { border-color: var(--blue); }
+  .clash-input, .clash-select {
+    width: 100%; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border);
+    background: var(--bg); color: var(--text); font-size: 12px; outline: none; margin-bottom: 10px;
+  }
+  .clash-input:focus, .clash-select:focus { border-color: var(--blue); }
+  .switch-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 8px 10px; border-radius: 8px; background: rgba(11, 16, 27, 0.45);
+    border: 1px solid var(--border); margin-bottom: 8px; font-size: 12px;
+  }
+  .switch-row label { display: flex; align-items: center; gap: 8px; cursor: pointer; width: 100%; }
+  .ver-badge {
+    font-size: 11px; font-weight: 700; padding: 3px 9px; border-radius: 999px; cursor: pointer;
+    background: rgba(148, 163, 184, 0.14); color: #cbd5e1; border: 1px solid var(--border);
+  }
+  .ver-badge.has-update {
+    background: var(--blue-bg); color: #7dd3fc; border-color: rgba(56, 189, 248, 0.5);
+  }
+  .banner.info {
+    background: rgba(14, 116, 144, 0.2); border: 1px solid rgba(56, 189, 248, 0.45); color: #e0f2fe;
+  }
 
   .toast {
     position: fixed; right: 24px; bottom: 24px; padding: 11px 16px; border-radius: 10px;
@@ -208,11 +334,17 @@
   <div class="topbar">
     <div class="brand">
       <h1>ary-ProxyMax 总控台</h1>
+      <span id="ver-badge" class="ver-badge" onclick="checkUpdateNow()" title="点击检查最新版本">v1.2.0</span>
       <span id="overall-pill" class="pill ok"><span class="dot"></span><span id="overall-text">检查中...</span></span>
+      <div class="view-tabs">
+        <button id="vtab-dashboard" class="view-tab active" onclick="switchMainView('dashboard')">总控看板</button>
+        <button id="vtab-clash" class="view-tab" onclick="switchMainView('clash')">节点与端口（简易 Clash）</button>
+      </div>
     </div>
     <div class="actions">
       <span class="sub-meta" id="daily-meta">日常通道：检测中</span>
       <span class="sub-meta" id="checked-meta">最近巡检：--</span>
+      <button id="btn-update" onclick="checkUpdateNow()">检查更新</button>
       <button id="btn-check" onclick="checkNow()">立即巡检</button>
       <button onclick="separateWindows()">一键分开窗口</button>
       <button id="btn-dock" onclick="showDock()">唤醒悬浮条</button>
@@ -222,15 +354,19 @@
 
   <div id="banners" class="banners"></div>
 
+  <div id="view-dashboard">
   <div class="section-title">
-    <span>核心账号与客户端窗口（点击即可打开或一键切到屏幕最前）</span>
+    <span>页面与账号窗口（点击即可打开或一键切到屏幕最前）</span>
+    <button class="primary" onclick="openPageModal()">＋ 新增页面</button>
   </div>
   <div id="accounts-grid" class="accounts-grid"></div>
 
   <div class="section-title">
-    <span>家宽代理通道精细控制（严锁出口 IP · 宁断不私自换 IP）</span>
+    <span>代理节点通道配置（支持订阅筛选、独享代理与本机端口）</span>
+    <button class="primary" onclick="openNodeModal()">＋ 新增节点</button>
   </div>
   <div id="channels-grid" class="channels-grid"></div>
+  <div id="unmanaged-grid" class="unmanaged-grid"></div>
 
   <div class="section-title">
     <span>系统防呆体检 &amp; 最近巡检动态</span>
@@ -271,6 +407,194 @@
       </table>
     </div>
   </div>
+  </div>
+
+  <!-- 简易 Clash 工作台视图 -->
+  <div id="view-clash" style="display:none;">
+    <div class="section-title">
+      <span>窗口 ↔ 端口 ↔ 节点速配表（行内直改绑定与节点，即时热生效）</span>
+      <div class="card-acts">
+        <button onclick="openPageModal()">＋ 新增窗口页面</button>
+        <button class="primary" onclick="openNodeModal()">＋ 新增节点通道</button>
+      </div>
+    </div>
+    <div class="card">
+      <div class="matrix-wrap">
+        <table class="matrix-table">
+          <thead>
+            <tr>
+              <th>窗口 / 页面</th>
+              <th>绑定通道（可直改）</th>
+              <th>本地端口</th>
+              <th>当前线路节点（可直切）</th>
+              <th>真实出口 IP &amp; 延迟</th>
+              <th>快捷操作</th>
+            </tr>
+          </thead>
+          <tbody id="clash-matrix-body"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="clash-grid">
+      <!-- 左栏：订阅库与节点勾选器 -->
+      <div class="card">
+        <div class="ch-header">
+          <div>
+            <div class="ch-title" style="font-size:16px;">订阅库与节点挑选</div>
+            <div class="acc-sub">支持本机客户端订阅与自定义远程订阅链接</div>
+          </div>
+          <div class="card-acts">
+            <button onclick="openRemoteSubModal()">＋ 添加远程订阅</button>
+            <button onclick="refreshSelectedSub(this)">刷新订阅</button>
+          </div>
+        </div>
+
+        <div id="clash-sub-list" class="sub-list"></div>
+
+        <div class="field-row" style="gap:8px;">
+          <input type="text" id="clash-node-q" class="clash-input" placeholder="按地区 / 名称搜索节点（如 日本、家宽、新加坡）" oninput="filterAndRenderSubProxies()">
+          <select id="clash-node-proto" class="clash-select" style="max-width:150px;" onchange="filterAndRenderSubProxies()">
+            <option value="">全部协议</option>
+          </select>
+        </div>
+
+        <div class="ch-tools" style="justify-content:space-between;margin-bottom:4px;">
+          <span class="sub-meta" id="clash-pick-meta">请选择上方订阅加载节点</span>
+          <div class="card-acts">
+            <button class="mini-btn" onclick="selectAllSubNodes(true)">全选当前</button>
+            <button class="mini-btn" onclick="invertSubNodes()">反选</button>
+            <button class="mini-btn" onclick="selectAllSubNodes(false)">清空</button>
+          </div>
+        </div>
+
+        <div id="clash-proxy-pool" class="proxy-pool">
+          <div style="padding:18px;text-align:center;color:var(--muted);font-size:12px;">请先选择左侧/上方订阅源</div>
+        </div>
+
+        <div style="border-top:1px solid var(--border);padding-top:10px;display:flex;flex-direction:column;gap:8px;">
+          <div class="inline-group" style="margin-bottom:0;">
+            <input type="text" id="clash-new-ch-name" class="clash-input" style="margin-bottom:0;" placeholder="新通道名称（如：新加坡专线）">
+            <input type="text" id="clash-new-ch-region" class="clash-input" style="margin-bottom:0;max-width:120px;" placeholder="地区（可选）">
+            <button class="primary" onclick="createChannelFromPickedNodes()">用勾选新建通道</button>
+          </div>
+          <div class="inline-group" style="margin-bottom:0;">
+            <select id="clash-target-ch" class="clash-select" style="margin-bottom:0;"></select>
+            <select id="clash-apply-mode" class="clash-select" style="margin-bottom:0;max-width:130px;">
+              <option value="append">追加合并节点</option>
+              <option value="replace">覆盖原节点列表</option>
+            </select>
+            <button onclick="applyPickedNodesToChannel()">同步到已有通道</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 右栏：通道专业参数与 YAML 直编 -->
+      <div class="card">
+        <div class="ch-header">
+          <div>
+            <div class="ch-title" style="font-size:16px;">通道专业代理参数</div>
+            <div class="acc-sub">端口、路由模式、DNS 防泄露与底层配置热重载</div>
+          </div>
+          <div class="card-acts">
+            <select id="clash-cfg-ch" class="clash-select" style="margin-bottom:0;min-width:150px;" onchange="loadChannelClashPanel()"></select>
+            <button onclick="loadChannelClashPanel()">读取</button>
+          </div>
+        </div>
+
+        <div class="tabs-bar" style="margin-bottom:10px;">
+          <button type="button" id="cp-tab-form" class="tab-btn active" onclick="switchClashPanelTab('form')">专业参数设置</button>
+          <button type="button" id="cp-tab-yaml" class="tab-btn" onclick="switchClashPanelTab('yaml')">底层配置文件直编 (YAML)</button>
+        </div>
+
+        <div id="clash-panel-err" class="form-err"></div>
+
+        <div id="cp-sec-form">
+          <div id="cp-unmanaged-tip" style="display:none;padding:16px;border-radius:10px;background:var(--card-2);color:var(--muted);font-size:13px;">
+            当前选中通道为「本机现成端口」，核心运行在外部代理软件中。如需使用专业参数与底层配置管理，请切换到托管通道或新建订阅/独享通道。
+          </div>
+          <div id="cp-managed-fields">
+            <div class="field-row">
+              <div>
+                <span class="field-lbl">本地混合代理端口 (mixed-port)</span>
+                <input type="number" id="cp-mixed-port" class="clash-input" min="1024" max="65535">
+              </div>
+              <div>
+                <span class="field-lbl">控制 API 端口 (external-controller)</span>
+                <input type="number" id="cp-ctrl-port" class="clash-input" min="1024" max="65535">
+              </div>
+            </div>
+
+            <div class="field-row">
+              <div>
+                <span class="field-lbl">路由模式 (mode)</span>
+                <select id="cp-mode" class="clash-select">
+                  <option value="rule">规则分流 (rule · 默认)</option>
+                  <option value="global">全局代理 (global)</option>
+                  <option value="direct">全局直连 (direct)</option>
+                </select>
+              </div>
+              <div>
+                <span class="field-lbl">内核日志级别 (log-level)</span>
+                <select id="cp-log-level" class="clash-select">
+                  <option value="warning">warning（推荐）</option>
+                  <option value="info">info（详细）</option>
+                  <option value="error">error（仅错误）</option>
+                  <option value="silent">silent（静默）</option>
+                  <option value="debug">debug（排障）</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="switch-row">
+              <label><input type="checkbox" id="cp-allow-lan"> <span>允许局域网内其他设备共享此通道 (allow-lan)</span></label>
+            </div>
+            <div class="switch-row">
+              <label><input type="checkbox" id="cp-ipv6"> <span>启用 IPv6 流量支持（防泄露建议关闭）</span></label>
+            </div>
+            <div class="switch-row">
+              <label><input type="checkbox" id="cp-dns-enable" onchange="toggleDnsFields()"> <span>启用独立防泄露 DNS 解析</span></label>
+            </div>
+
+            <div id="cp-dns-extra" style="display:none;padding:10px;border-radius:8px;background:rgba(11,16,27,0.45);border:1px solid var(--border);margin-bottom:10px;">
+              <div class="field-row">
+                <div>
+                  <span class="field-lbl">DNS 增强模式</span>
+                  <select id="cp-dns-mode" class="clash-select" style="margin-bottom:4px;">
+                    <option value="fake-ip">fake-ip（推荐，防泄露）</option>
+                    <option value="redir-host">redir-host</option>
+                  </select>
+                </div>
+                <div>
+                  <span class="field-lbl">上游 DNS 服务器（逗号分隔）</span>
+                  <input type="text" id="cp-dns-ns" class="clash-input" style="margin-bottom:4px;" placeholder="223.5.5.5, 1.1.1.1">
+                </div>
+              </div>
+            </div>
+
+            <span class="field-lbl">延迟测速目标网址 (delay_test_url)</span>
+            <input type="text" id="cp-delay-url" class="clash-input" placeholder="http://www.gstatic.com/generate_204">
+
+            <div class="modal-actions" style="justify-content:space-between;">
+              <span class="sub-meta">未改端口时零断网热生效；改端口会自动同步绑定窗口</span>
+              <button class="primary" id="cp-save-btn" onclick="saveChannelClashSettings()">保存并热重载</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="cp-sec-yaml" style="display:none;">
+          <textarea id="cp-yaml-text" class="yaml-area" spellcheck="false" placeholder="正在读取底层 YAML 配置文件..."></textarea>
+          <div class="modal-actions" style="justify-content:space-between;">
+            <span class="sub-meta">保存前自动校验 YAML 合法性与策略组并备份</span>
+            <div class="card-acts">
+              <button onclick="loadChannelYamlOnly()">重新读取</button>
+              <button class="primary" id="cp-yaml-save-btn" onclick="saveChannelYaml()">校验并热生效</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
 </div>
 
 <!-- 账号手动备注弹窗 -->
@@ -291,13 +615,241 @@
   <div class="modal">
     <h3>确认手动切换家宽节点</h3>
     <p id="modal-desc"></p>
-    <label>
+    <label class="chk-label">
       <input type="checkbox" id="modal-lock-ip">
       <span>如果新节点换了出口 IP，顺便把新 IP 设为锁定基准（取消勾选则保留旧锁定，方便仅临时测试）</span>
     </label>
     <div class="modal-actions">
       <button onclick="closeModal()">取消</button>
       <button class="primary" id="modal-confirm-btn" onclick="confirmSwitch()">确认切换</button>
+    </div>
+  </div>
+</div>
+
+<!-- 页面详细配置弹窗（新增 / 编辑） -->
+<div id="page-modal" class="modal-mask">
+  <div class="modal modal-lg">
+    <h3 id="page-modal-title">新增页面</h3>
+    <p>为常用网站或账号建立快捷窗口，可选择独立防串号环境，也可复用已有环境直接打开指定网址。</p>
+    <div id="page-err" class="form-err"></div>
+
+    <div class="field-row">
+      <div>
+        <span class="field-lbl">页面名称 *</span>
+        <input type="text" id="pg-name" placeholder="例如：TikTok 店铺后台 / 日区主号">
+      </div>
+      <div>
+        <span class="field-lbl">绑定节点通道 *</span>
+        <select id="pg-channel" onchange="onPageChannelChange()"></select>
+      </div>
+    </div>
+
+    <span class="field-lbl">默认打开网址（选填，点击页面时自动前往）</span>
+    <input type="text" id="pg-start-url" placeholder="例如：https://seller.tiktokglobalshop.com（留空则仅打开浏览器窗口）">
+
+    <span class="field-lbl">运行环境模式</span>
+    <select id="pg-env-mode" onchange="onEnvModeChange()">
+      <option value="isolated">全新隔离环境（推荐，自动建独立资料夹，彻底防串号）</option>
+      <option value="reuse_account">复用已有页面环境（共享登录态，不同网址互不冲突）</option>
+      <option value="custom_dir">手动指定已有浏览器目录</option>
+      <option value="chrome_profile">使用电脑默认 Chrome 分身</option>
+      <option value="app">绑定桌面软件（非浏览器）</option>
+    </select>
+
+    <div id="pg-reuse-wrap" style="display:none;">
+      <span class="field-lbl">选择要复用的已有页面 *</span>
+      <select id="pg-reuse-acc" onchange="onReuseAccountChange()"></select>
+      <div class="form-hint">提示：同一浏览器环境同时只能走一个节点，切换后会自动帮你对齐所属节点。</div>
+    </div>
+
+    <div id="pg-custom-dir-wrap" style="display:none;">
+      <span class="field-lbl">浏览器独立数据目录路径 *</span>
+      <input type="text" id="pg-user-data-dir" placeholder="例如：D:\ChromeProfiles\ShopA 或 ~/ChromeProfiles/ShopA">
+    </div>
+
+    <div id="pg-profile-wrap" style="display:none;">
+      <div class="field-row">
+        <div>
+          <span class="field-lbl">选择或输入默认 Chrome 分身 *</span>
+          <select id="pg-profile-select" onchange="document.getElementById('pg-profile-dir').value=this.value"></select>
+        </div>
+        <div>
+          <span class="field-lbl">分身目录名</span>
+          <input type="text" id="pg-profile-dir" placeholder="例如：Default 或 Profile 1">
+        </div>
+      </div>
+      <span class="field-lbl">窗口标题识别关键词（选填，逗号分隔）</span>
+      <input type="text" id="pg-title-kws" placeholder="用于区分同一 Chrome 下的不同分身窗口">
+    </div>
+
+    <div id="pg-app-wrap" style="display:none;">
+      <span class="field-lbl">桌面软件进程名 *</span>
+      <input type="text" id="pg-process-name" placeholder="例如：Antigravity.exe">
+    </div>
+
+    <div class="field-row">
+      <div>
+        <span class="field-lbl">卡片副标题 / 说明（选填）</span>
+        <input type="text" id="pg-subtitle" placeholder="简短说明用途或注意事项">
+      </div>
+      <div>
+        <span class="field-lbl">角标标签 &amp; 图标表情</span>
+        <div class="inline-group">
+          <input type="text" id="pg-flag" value="🌐" style="max-width:60px;text-align:center;">
+          <input type="text" id="pg-badge" placeholder="例如：独立页面">
+        </div>
+      </div>
+    </div>
+
+    <div class="field-row">
+      <div>
+        <span class="field-lbl">任务栏图标短字（1~4字）</span>
+        <input type="text" id="pg-tb-num" maxlength="8" placeholder="例如：店铺">
+      </div>
+      <div>
+        <span class="field-lbl">任务栏地区角标（1~4字）</span>
+        <input type="text" id="pg-tb-sub" maxlength="8" placeholder="例如：SG">
+      </div>
+    </div>
+
+    <span class="field-lbl">身份识别颜色</span>
+    <div id="pg-swatches" class="swatches"></div>
+
+    <div class="modal-actions">
+      <button onclick="closePageModal()">取消</button>
+      <button class="primary" id="pg-save-btn" onclick="savePageConfig()">保存页面</button>
+    </div>
+  </div>
+</div>
+
+<!-- 节点通道配置弹窗（新增 / 编辑） -->
+<div id="node-modal" class="modal-mask">
+  <div class="modal modal-lg">
+    <h3 id="node-modal-title">新增节点通道</h3>
+    <p>支持从现有订阅挑节点、手动填独享静态住宅代理，或直接绑定本机已经跑起来的代理端口。</p>
+    <div id="node-err" class="form-err"></div>
+
+    <div class="tabs-bar">
+      <button type="button" class="tab-btn active" data-src="subscription" onclick="switchNodeTab('subscription')">从订阅一键创建</button>
+      <button type="button" class="tab-btn" data-src="manual_proxy" onclick="switchNodeTab('manual_proxy')">手动填独享代理</button>
+      <button type="button" class="tab-btn" data-src="local_port" onclick="switchNodeTab('local_port')">绑定本机端口</button>
+    </div>
+
+    <div class="field-row">
+      <div>
+        <span class="field-lbl">节点通道名称 *</span>
+        <input type="text" id="nd-label" placeholder="例如：新加坡专线 / 美国家宽 02">
+      </div>
+      <div>
+        <span class="field-lbl">显示地区（选填）</span>
+        <input type="text" id="nd-region" placeholder="例如：新加坡 / 美国">
+      </div>
+    </div>
+
+    <!-- 来源 1：订阅筛选 -->
+    <div id="nd-sec-subscription">
+      <span class="field-lbl">选择本机订阅源</span>
+      <select id="nd-sub-file"></select>
+      <div class="field-row">
+        <div>
+          <span class="field-lbl">必须同时包含（逗号分隔，如：新加坡, 家宽）</span>
+          <input type="text" id="nd-inc-all" placeholder="例如：新加坡">
+        </div>
+        <div>
+          <span class="field-lbl">包含任意一个（选填）</span>
+          <input type="text" id="nd-inc-any" placeholder="例如：家宽, 专线">
+        </div>
+      </div>
+      <span class="field-lbl">排除关键词（选填，逗号分隔）</span>
+      <div class="inline-group">
+        <input type="text" id="nd-exc-any" placeholder="例如：不可直连, 过期">
+        <button type="button" onclick="previewSubNodes()">预览匹配节点</button>
+      </div>
+      <div id="nd-preview-box" class="preview-box" style="display:none;"></div>
+    </div>
+
+    <!-- 来源 2：手动独享代理 -->
+    <div id="nd-sec-manual_proxy" style="display:none;">
+      <span class="field-lbl">快捷粘贴代理链接（自动拆解填入下方）</span>
+      <div class="inline-group">
+        <input type="text" id="nd-proxy-uri" placeholder="支持 http://账号:密码@地址:端口 或 socks5://... 或 IP:端口:账号:密码">
+        <button type="button" onclick="parseManualProxyUri()">一键识别</button>
+      </div>
+      <div class="field-row">
+        <div>
+          <span class="field-lbl">代理协议</span>
+          <select id="nd-mp-type">
+            <option value="http">HTTP / HTTPS</option>
+            <option value="socks5">SOCKS5</option>
+          </select>
+        </div>
+        <div>
+          <span class="field-lbl">端口 *</span>
+          <input type="number" id="nd-mp-port" min="1" max="65535" placeholder="例如：8080">
+        </div>
+      </div>
+      <span class="field-lbl">服务器地址（IP 或域名）*</span>
+      <input type="text" id="nd-mp-server" placeholder="例如：198.51.100.10">
+      <div class="field-row">
+        <div>
+          <span class="field-lbl">账号（无验证可留空）</span>
+          <input type="text" id="nd-mp-user" placeholder="代理用户名">
+        </div>
+        <div>
+          <span class="field-lbl">密码（无验证可留空）</span>
+          <input type="password" id="nd-mp-pass" placeholder="代理密码">
+        </div>
+      </div>
+      <label class="chk-label" style="margin-bottom:10px;">
+        <input type="checkbox" id="nd-mp-tls">
+        <span>启用 HTTPS / TLS 加密传输</span>
+      </label>
+    </div>
+
+    <!-- 来源 3：绑定本机端口 -->
+    <div id="nd-sec-local_port" style="display:none;">
+      <span class="field-lbl">本机已有代理端口号 *</span>
+      <input type="number" id="nd-local-port" min="1" max="65535" placeholder="例如：7890 或 10809">
+      <div class="form-hint">仅把页面流量指向这个现成端口并监测是否在线，不会额外启动后台代理进程。</div>
+    </div>
+
+    <div class="modal-actions">
+      <button onclick="closeNodeModal()">取消</button>
+      <button class="primary" id="nd-save-btn" onclick="saveNodeConfig()">保存节点</button>
+    </div>
+  </div>
+</div>
+
+<!-- 远程订阅添加/编辑弹窗 -->
+<div id="sub-modal" class="modal-mask">
+  <div class="modal">
+    <h3 id="sub-modal-title">添加远程订阅链接</h3>
+    <p>粘贴 Clash 订阅地址后会立即拉取节点清单并保存在本地隐私目录，不会上传或泄露。</p>
+    <div id="sub-err" class="form-err"></div>
+
+    <span class="field-lbl">订阅名称 *</span>
+    <input type="text" id="rs-name" placeholder="例如：主力家宽订阅 / 备用机场">
+
+    <span class="field-lbl">远程订阅链接 (Clash YAML) *</span>
+    <input type="text" id="rs-url" placeholder="https://...">
+
+    <div class="field-row">
+      <div>
+        <span class="field-lbl">拉取网络方式</span>
+        <select id="rs-fetch-mode" onchange="onRemoteSubFetchModeChange()">
+          <option value="direct">直连拉取（推荐）</option>
+          <option value="proxy">经本机已有代理端口拉取</option>
+        </select>
+      </div>
+      <div id="rs-proxy-port-wrap" style="display:none;">
+        <span class="field-lbl">本机代理端口 *</span>
+        <input type="number" id="rs-proxy-port" min="1" max="65535" placeholder="例如：7892">
+      </div>
+    </div>
+
+    <div class="modal-actions">
+      <button onclick="closeRemoteSubModal()">取消</button>
+      <button class="primary" id="rs-save-btn" onclick="saveRemoteSub()">保存并拉取</button>
     </div>
   </div>
 </div>
@@ -365,6 +917,36 @@ function render() {
   document.getElementById("checked-meta").textContent =
     `最近巡检：${state.last_checked_at || "--"}`;
 
+  // 版本徽章与更新提醒横幅
+  const curVer = state.version || "1.2.0";
+  const upd = state.update_info || {};
+  const verBadge = document.getElementById("ver-badge");
+  if (verBadge) {
+    if (upd.has_update && upd.latest_version) {
+      verBadge.textContent = `⬆ 新版本 v${upd.latest_version}`;
+      verBadge.classList.add("has-update");
+    } else {
+      verBadge.textContent = `v${curVer}`;
+      verBadge.classList.remove("has-update");
+    }
+  }
+
+  const bannerNodes = [];
+  if (upd.has_update && !updateBannerDismissed) {
+    const notesSnippet = upd.release_notes ? ` · ${esc(upd.release_notes.replace(/\s+/g, " ").slice(0, 90))}` : "";
+    const relUrl = upd.release_url || "https://github.com/AllenHel/ary-ProxyMax/releases";
+    bannerNodes.push(`
+      <div class="banner info">
+        <span>🚀 发现新版本 <b>v${esc(upd.latest_version)}</b>（当前 v${esc(curVer)}）${notesSnippet}</span>
+        <div class="card-acts">
+          <button class="mini-btn primary" onclick="window.open('${esc(relUrl)}', '_blank')">前往 GitHub 更新</button>
+          <button class="mini-btn" onclick="copyGitPullCmd()">复制 git pull 命令</button>
+          <button class="mini-btn" onclick="dismissUpdateBanner()">暂不提醒</button>
+        </div>
+      </div>
+    `);
+  }
+
   // 告警与配置引导横幅
   const banners = [];
   if (state.using_example_config) {
@@ -377,48 +959,68 @@ function render() {
   (state.health_checks || []).forEach(h => {
     if (h.level === "alert") banners.push({ level: "alert", text: `${h.title}：${h.detail}` });
   });
-  document.getElementById("banners").innerHTML = banners.map(b =>
-    `<div class="banner ${esc(b.level)}"><span>⚠️ ${esc(b.text)}</span></div>`
-  ).join("");
+  banners.forEach(b => {
+    bannerNodes.push(`<div class="banner ${esc(b.level)}"><span>⚠️ ${esc(b.text)}</span></div>`);
+  });
+  document.getElementById("banners").innerHTML = bannerNodes.join("");
 
-  // 账号卡片
+  // 账号与页面卡片
   const accs = state.accounts || [];
   const notesMap = state.account_notes || {};
+  const envLabels = {
+    isolated: "独立隔离",
+    reuse_account: "复用环境",
+    custom_dir: "指定目录",
+    chrome_profile: "默认分身",
+    app: "桌面软件",
+  };
   document.getElementById("accounts-grid").innerHTML = accs.map(a => {
     const ch = (state.channels || {})[a.channel] || {};
     const info = ch.ip_info || {};
     const loc = [info.city, info.country].filter(Boolean).join(" · ") || a.region;
     const ipShow = ch.actual_ip || ch.locked_ip || "等待探测";
     const lockOk = ch.ip_matched === true ? "🔒 已锁定" : (ch.ip_matched === false ? "⚠️ IP异常" : "待核对");
-    const btnText = a.kind === "app" ? (a.running ? "切到前台" : "未运行") : (a.running ? "切到最前" : "打开独立窗口");
+    const btnText = a.kind === "app" ? (a.running ? "切到前台" : "未运行") : (a.running ? "切到最前" : (a.start_url ? "打开页面" : "打开独立窗口"));
     const curNote = (notesMap[a.id] || "").trim();
+    const envLbl = envLabels[a.env_mode] || "独立隔离";
     const noteBlock = a.kind === "chrome" ? `
       <div class="note-row">
         <span class="${curNote ? "note-text" : "note-empty"}" title="${esc(curNote)}">${curNote ? "📝 " + esc(curNote) : "未填风控/备忘"}</span>
-        <button class="mini-btn" onclick="openNoteModal('${esc(a.id)}', '${esc(a.name)}')">${curNote ? "修改" : "填写"}</button>
+        <button class="mini-btn" onclick="openNoteModal('${esc(a.id)}', '${esc(a.name).replace(/'/g, "\\'")}')">${curNote ? "修改" : "填写"}</button>
       </div>` : "";
+    const urlLine = a.start_url
+      ? `<div class="kv-row"><span>默认网址</span><span class="mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:190px;" title="${esc(a.start_url)}">${esc(a.start_url)}</span></div>`
+      : "";
     return `
       <div class="card">
         <div class="acc-head">
           <div>
-            <div class="acc-name">${esc(a.name)}</div>
+            <div class="acc-name">${esc(a.flag || "🌐")} ${esc(a.name)}</div>
             <div class="acc-sub">${esc(a.subtitle)}</div>
           </div>
-          <span class="badge ${esc(a.badge_type)}">${esc(a.badge)}</span>
+          <div class="card-acts">
+            <span class="env-tag">${esc(envLbl)}</span>
+            <span class="badge ${esc(a.badge_type)}">${esc(a.badge)}</span>
+          </div>
         </div>
         <div class="kv">
           <div class="kv-row"><span>绑定通道</span><span>${esc(ch.label || a.region)} (${esc(a.port)})</span></div>
           <div class="kv-row"><span>出口 IP</span><span class="mono">${esc(ipShow)} · ${esc(lockOk)}</span></div>
           <div class="kv-row"><span>归属地区</span><span>${esc(loc)}</span></div>
+          ${urlLine}
         </div>
         ${noteBlock}
         <div class="acc-foot">
           <span class="status-txt ${a.running ? "on" : "off"}">${a.running ? "● 窗口已打开" : "○ 当前未打开"}</span>
-          <button class="primary" onclick="openAccount('${esc(a.id)}')">${esc(btnText)}</button>
+          <div class="card-acts">
+            <button class="mini-btn" onclick="openPageModal('${esc(a.id)}')">配置</button>
+            <button class="mini-btn danger-btn" onclick="confirmDeletePage('${esc(a.id)}')">删除</button>
+            <button class="primary" onclick="openAccount('${esc(a.id)}')">${esc(btnText)}</button>
+          </div>
         </div>
       </div>
     `;
-  }).join("");
+  }).join("") || '<div class="card" style="color:var(--muted);">暂无页面配置，点击右上角「＋ 新增页面」即可添加。</div>';
 
   // 动态受控通道卡片
   const chIds = Object.keys(state.channels || {}).filter(cid => (state.channels[cid] || {}).managed);
@@ -434,7 +1036,7 @@ function render() {
       const ms = dmap[n];
       const msTxt = typeof ms === "number" ? (ms > 0 ? `${ms} ms` : "超时") : "未测速";
       return `
-        <div class="node-item ${isCur ? "active" : ""}" onclick="askSwitch('${cid}', '${esc(n).replace(/'/g, "\\'")}')">
+        <div class="node-item ${isCur ? "active" : ""}" onclick="askSwitch('${esc(cid)}', '${esc(n).replace(/'/g, "\\'")}')">
           <div class="node-name" title="${esc(n)}">
             ${isCur ? '<span class="tag-cur">当前</span>' : ''}
             <span>${esc(n)}</span>
@@ -448,17 +1050,22 @@ function render() {
     const modeLabel = c.lock_mode_label || (lockMode === "jp_residential" ? "动态真家宽锁区" : "严锁单 IP");
     const nextMode = lockMode === "jp_residential" ? "strict_ip" : "jp_residential";
     const modeSwitchBtn = c.supports_residential_mode
-      ? `<button onclick="setLockMode('${cid}', '${nextMode}')">${lockMode === "jp_residential" ? "切回严锁单 IP" : "启用动态真家宽锁区"}</button>`
+      ? `<button onclick="setLockMode('${esc(cid)}', '${nextMode}')">${lockMode === "jp_residential" ? "切回严锁单 IP" : "启用动态真家宽锁区"}</button>`
       : "";
+    const srcTag = c.source_type === "manual_proxy" ? "独享代理" : "订阅通道";
 
     return `
       <div class="card">
         <div class="ch-header">
           <div>
             <div class="ch-title">${esc(c.label)}（端口 ${esc(c.port)}）</div>
-            <div class="acc-sub">当前节点：${esc(c.current_node || "--")}</div>
+            <div class="acc-sub">${esc(srcTag)} · 当前节点：${esc(c.current_node || "--")}</div>
           </div>
-          <span class="pill ${st.cls}"><span class="dot"></span>${esc(st.text)}</span>
+          <div class="card-acts">
+            <button class="mini-btn" onclick="openNodeModal('${esc(cid)}')">配置</button>
+            <button class="mini-btn danger-btn" onclick="confirmDeleteNode('${esc(cid)}')">删除</button>
+            <span class="pill ${st.cls}"><span class="dot"></span>${esc(st.text)}</span>
+          </div>
         </div>
         <div class="ip-box">
           <div>
@@ -473,12 +1080,36 @@ function render() {
           </div>
         </div>
         <div class="ch-tools">
-          <button onclick="testDelays('${cid}', this)">全节点测速</button>
-          <button class="warn-btn" onclick="lockIp('${cid}')">将当前 IP 设为锁定基准</button>
+          <button onclick="testDelays('${esc(cid)}', this)">全节点测速</button>
+          <button class="warn-btn" onclick="lockIp('${esc(cid)}')">将当前 IP 设为锁定基准</button>
           ${modeSwitchBtn}
           <span class="sub-meta">当前延迟：${c.delay_ms > 0 ? c.delay_ms + " ms" : "--"}</span>
         </div>
         <div class="node-list">${nodesHtml}</div>
+      </div>
+    `;
+  }).join("");
+
+  // 非托管本机端口通道卡片
+  const unmanagedIds = Object.keys(state.channels || {}).filter(cid => !(state.channels[cid] || {}).managed);
+  document.getElementById("unmanaged-grid").innerHTML = unmanagedIds.map(cid => {
+    const c = (state.channels || {})[cid] || {};
+    return `
+      <div class="card">
+        <div class="ch-header">
+          <div>
+            <div class="ch-title" style="font-size:15px;">${esc(c.label)}（本机端口 ${esc(c.port)}）</div>
+            <div class="acc-sub">地区：${esc(c.region || "--")} · 本机现成端口（仅监测，不接管启动）</div>
+          </div>
+          <span class="pill ${c.listening ? "ok" : "warning"}"><span class="dot"></span>${c.listening ? "在线正常" : "未检测到"}</span>
+        </div>
+        <div class="acc-foot">
+          <span class="sub-meta">外部代理软件提供此端口</span>
+          <div class="card-acts">
+            <button class="mini-btn" onclick="openNodeModal('${esc(cid)}')">配置</button>
+            <button class="mini-btn danger-btn" onclick="confirmDeleteNode('${esc(cid)}')">删除</button>
+          </div>
+        </div>
       </div>
     `;
   }).join("");
@@ -506,6 +1137,10 @@ function render() {
   `).join("") || '<div style="color:var(--muted);font-size:12px;">暂无异常记录</div>';
 
   renderHistory();
+  if (currentMainView === "clash") {
+    renderClashMatrix();
+    syncClashChannelSelectors();
+  }
 }
 
 function renderHistory() {
@@ -540,6 +1175,10 @@ function setHistFilter(f, btn) {
   document.querySelectorAll(".hist-tab").forEach(el => el.classList.remove("active"));
   if (btn) btn.classList.add("active");
   renderHistory();
+  if (currentMainView === "clash") {
+    renderClashMatrix();
+    syncClashChannelSelectors();
+  }
 }
 
 async function refresh() {
@@ -715,7 +1354,1025 @@ async function confirmSwitch() {
   }
 }
 
-refresh();
+let configOptions = null;
+let editingPageId = null;
+let selectedColorPreset = null;
+let editingNodeId = null;
+let activeNodeTab = "subscription";
+
+async function loadConfigOptions() {
+  try {
+    configOptions = await fetchJson("/api/config/options");
+  } catch (e) {
+    configOptions = null;
+  }
+  return configOptions;
+}
+
+function showFormErr(elId, msg) {
+  const el = document.getElementById(elId);
+  if (!el) return;
+  if (msg) {
+    el.textContent = "⚠️ " + msg;
+    el.classList.add("show");
+  } else {
+    el.textContent = "";
+    el.classList.remove("show");
+  }
+}
+
+function renderSwatches(currentBadgeColor) {
+  const presets = (configOptions && configOptions.color_presets) || [
+    { name: "海蓝", badge_color: "#0369a1", taskbar_color: "#0284c7", taskbar_border: "#7dd3fc" },
+    { name: "翠绿", badge_color: "#15803d", taskbar_color: "#16a34a", taskbar_border: "#86efac" },
+    { name: "琥珀", badge_color: "#c2410c", taskbar_color: "#ea580c", taskbar_border: "#fdba74" },
+    { name: "紫罗兰", badge_color: "#6d28d9", taskbar_color: "#7c3aed", taskbar_border: "#c4b5fd" },
+  ];
+  selectedColorPreset = presets.find(p => p.badge_color === currentBadgeColor) || presets[0];
+  document.getElementById("pg-swatches").innerHTML = presets.map((p, idx) => `
+    <div class="swatch ${p.badge_color === selectedColorPreset.badge_color ? "active" : ""}"
+         title="${esc(p.name)}"
+         style="background:${esc(p.taskbar_color)};border-color:${p.badge_color === selectedColorPreset.badge_color ? "#fff" : esc(p.taskbar_border)};"
+         onclick="pickSwatch(${idx})"></div>
+  `).join("");
+}
+
+function pickSwatch(idx) {
+  const presets = (configOptions && configOptions.color_presets) || [];
+  if (!presets[idx]) return;
+  selectedColorPreset = presets[idx];
+  renderSwatches(selectedColorPreset.badge_color);
+}
+
+function onEnvModeChange() {
+  const mode = document.getElementById("pg-env-mode").value;
+  document.getElementById("pg-reuse-wrap").style.display = mode === "reuse_account" ? "block" : "none";
+  document.getElementById("pg-custom-dir-wrap").style.display = mode === "custom_dir" ? "block" : "none";
+  document.getElementById("pg-profile-wrap").style.display = mode === "chrome_profile" ? "block" : "none";
+  document.getElementById("pg-app-wrap").style.display = mode === "app" ? "block" : "none";
+}
+
+function onReuseAccountChange() {
+  const refId = document.getElementById("pg-reuse-acc").value;
+  const envs = (configOptions && configOptions.reusable_environments) || [];
+  const ref = envs.find(x => x.id === refId);
+  if (ref && ref.channel) {
+    document.getElementById("pg-channel").value = ref.channel;
+  }
+}
+
+function onPageChannelChange() {
+  showFormErr("page-err", "");
+}
+
+async function openPageModal(accId = null) {
+  showFormErr("page-err", "");
+  await loadConfigOptions();
+  editingPageId = accId || null;
+
+  const chSel = document.getElementById("pg-channel");
+  const channels = (configOptions && configOptions.channels) || Object.values((state && state.channels) || {});
+  chSel.innerHTML = channels.map(c =>
+    `<option value="${esc(c.id)}">${esc(c.label || c.id)}（端口 ${esc(c.port)}）</option>`
+  ).join("");
+
+  const reuseSel = document.getElementById("pg-reuse-acc");
+  const envs = ((configOptions && configOptions.reusable_environments) || []).filter(e => e.id !== accId);
+  reuseSel.innerHTML = envs.length
+    ? envs.map(e => `<option value="${esc(e.id)}">${esc(e.name)}（走 ${esc(e.channel_label)}）</option>`).join("")
+    : '<option value="">暂无可复用的已有页面</option>';
+
+  const profSel = document.getElementById("pg-profile-select");
+  const profiles = (configOptions && configOptions.chrome_profiles) || [];
+  profSel.innerHTML = '<option value="">-- 从本机分身挑选 --</option>' + profiles.map(p =>
+    `<option value="${esc(p.dir)}">${esc(p.label)}</option>`
+  ).join("");
+
+  const existing = accId ? ((state && state.accounts) || []).find(a => a.id === accId) : null;
+  if (existing) {
+    document.getElementById("page-modal-title").textContent = `配置页面：${existing.name}`;
+    document.getElementById("pg-name").value = existing.name || "";
+    document.getElementById("pg-channel").value = existing.channel || (channels[0] ? channels[0].id : "");
+    document.getElementById("pg-start-url").value = existing.start_url || "";
+    document.getElementById("pg-env-mode").value = existing.env_mode || (existing.kind === "app" ? "app" : "isolated");
+    document.getElementById("pg-reuse-acc").value = existing.reuse_account_id || (envs[0] ? envs[0].id : "");
+    document.getElementById("pg-user-data-dir").value = existing.user_data_dir || "";
+    document.getElementById("pg-profile-dir").value = existing.profile_dir || "";
+    document.getElementById("pg-title-kws").value = "";
+    document.getElementById("pg-process-name").value = existing.process_name || "";
+    document.getElementById("pg-subtitle").value = existing.subtitle || "";
+    document.getElementById("pg-flag").value = existing.flag || "🌐";
+    document.getElementById("pg-badge").value = existing.badge || "独立页面";
+    document.getElementById("pg-tb-num").value = existing.taskbar_num || "";
+    document.getElementById("pg-tb-sub").value = existing.taskbar_sub || "";
+    renderSwatches(existing.badge_color || "#0369a1");
+  } else {
+    document.getElementById("page-modal-title").textContent = "新增页面";
+    document.getElementById("pg-name").value = "";
+    if (channels.length) chSel.value = channels[0].id;
+    document.getElementById("pg-start-url").value = "";
+    document.getElementById("pg-env-mode").value = "isolated";
+    document.getElementById("pg-user-data-dir").value = "";
+    document.getElementById("pg-profile-dir").value = "";
+    document.getElementById("pg-title-kws").value = "";
+    document.getElementById("pg-process-name").value = "";
+    document.getElementById("pg-subtitle").value = "";
+    document.getElementById("pg-flag").value = "🌐";
+    document.getElementById("pg-badge").value = "独立页面";
+    document.getElementById("pg-tb-num").value = "";
+    document.getElementById("pg-tb-sub").value = "";
+    const presets = (configOptions && configOptions.color_presets) || [];
+    const nextColor = presets.length ? presets[((state && state.accounts) || []).length % presets.length].badge_color : "#0369a1";
+    renderSwatches(nextColor);
+  }
+  onEnvModeChange();
+  document.getElementById("page-modal").classList.add("show");
+  setTimeout(() => document.getElementById("pg-name").focus(), 60);
+}
+
+function closePageModal() {
+  editingPageId = null;
+  document.getElementById("page-modal").classList.remove("show");
+}
+
+async function savePageConfig() {
+  showFormErr("page-err", "");
+  const btn = document.getElementById("pg-save-btn");
+  const mode = document.getElementById("pg-env-mode").value;
+  const payload = {
+    name: document.getElementById("pg-name").value.trim(),
+    channel: document.getElementById("pg-channel").value,
+    start_url: document.getElementById("pg-start-url").value.trim(),
+    env_mode: mode,
+    reuse_account_id: document.getElementById("pg-reuse-acc").value,
+    user_data_dir: document.getElementById("pg-user-data-dir").value.trim(),
+    profile_dir: document.getElementById("pg-profile-dir").value.trim(),
+    process_name: document.getElementById("pg-process-name").value.trim(),
+    subtitle: document.getElementById("pg-subtitle").value.trim(),
+    flag: document.getElementById("pg-flag").value.trim() || "🌐",
+    badge: document.getElementById("pg-badge").value.trim() || "独立页面",
+    taskbar_num: document.getElementById("pg-tb-num").value.trim(),
+    taskbar_sub: document.getElementById("pg-tb-sub").value.trim(),
+  };
+  const kws = document.getElementById("pg-title-kws").value.trim();
+  if (kws) payload.title_keywords = kws;
+  if (selectedColorPreset) {
+    payload.badge_color = selectedColorPreset.badge_color;
+    payload.taskbar_color = selectedColorPreset.taskbar_color;
+    payload.taskbar_border = selectedColorPreset.taskbar_border;
+  }
+
+  btn.disabled = true; btn.textContent = "保存中...";
+  try {
+    const url = editingPageId ? `/api/accounts/${encodeURIComponent(editingPageId)}` : "/api/accounts";
+    const method = editingPageId ? "PUT" : "POST";
+    await fetchJson(url, {
+      method,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const isEdit = Boolean(editingPageId);
+    closePageModal();
+    showToast(isEdit ? "页面配置已更新并生效" : "新页面已创建并立即生效");
+    await refresh();
+  } catch (e) {
+    showFormErr("page-err", e.message);
+  } finally {
+    btn.disabled = false; btn.textContent = "保存页面";
+  }
+}
+
+async function confirmDeletePage(accId) {
+  const acc = ((state && state.accounts) || []).find(a => a.id === accId);
+  const name = acc ? acc.name : accId;
+  if (!confirm(`确定要从面板移除页面「${name}」吗？\n（放心，硬盘上的浏览器登录资料会安全保留，不会被删除）`)) return;
+  try {
+    const res = await fetchJson(`/api/accounts/${encodeURIComponent(accId)}`, { method: "DELETE" });
+    showToast(res.message || "页面已移除");
+    await refresh();
+  } catch (e) {
+    showToast("移除失败：" + e.message);
+  }
+}
+
+function switchNodeTab(srcType) {
+  activeNodeTab = srcType;
+  document.querySelectorAll("#node-modal .tab-btn").forEach(b => {
+    b.classList.toggle("active", b.dataset.src === srcType);
+  });
+  ["subscription", "manual_proxy", "local_port"].forEach(k => {
+    document.getElementById("nd-sec-" + k).style.display = k === srcType ? "block" : "none";
+  });
+}
+
+async function openNodeModal(chId = null) {
+  showFormErr("node-err", "");
+  document.getElementById("nd-preview-box").style.display = "none";
+  await loadConfigOptions();
+  editingNodeId = chId || null;
+
+  const subSel = document.getElementById("nd-sub-file");
+  const subs = (configOptions && configOptions.subscriptions) || [];
+  subSel.innerHTML = subs.length
+    ? subs.map(s => `<option value="${esc(s.file)}">${esc(s.name)}（共 ${s.proxy_count} 条节点）</option>`).join("")
+    : `<option value="">${esc((configOptions && configOptions.subscription_error) || "未检测到本机 Clash Verge 订阅")}</option>`;
+
+  const existing = chId ? ((state && state.channels) || {})[chId] : null;
+  document.querySelectorAll("#node-modal .tab-btn").forEach(b => { b.disabled = false; });
+
+  if (existing) {
+    document.getElementById("node-modal-title").textContent = `配置节点通道：${existing.label || chId}`;
+    const srcType = existing.source_type || (existing.managed ? (existing.manual_proxy_summary ? "manual_proxy" : "subscription") : "local_port");
+    switchNodeTab(srcType);
+    // 编辑时锁定托管/非托管切换，防止端口体系混淆
+    document.querySelectorAll("#node-modal .tab-btn").forEach(b => {
+      if (srcType === "local_port") {
+        b.disabled = b.dataset.src !== "local_port";
+      } else {
+        b.disabled = b.dataset.src === "local_port";
+      }
+    });
+
+    document.getElementById("nd-label").value = existing.label || "";
+    document.getElementById("nd-region").value = existing.region || "";
+    const rule = existing.rule || {};
+    if (existing.profile_file) subSel.value = existing.profile_file;
+    document.getElementById("nd-inc-all").value = (rule.include_all || []).join(", ");
+    document.getElementById("nd-inc-any").value = (rule.include_any || []).join(", ");
+    document.getElementById("nd-exc-any").value = (rule.exclude_any || []).join(", ");
+
+    const mp = existing.manual_proxy_summary || {};
+    document.getElementById("nd-proxy-uri").value = "";
+    document.getElementById("nd-mp-type").value = mp.type || "http";
+    document.getElementById("nd-mp-server").value = mp.server || "";
+    document.getElementById("nd-mp-port").value = mp.port || "";
+    document.getElementById("nd-mp-user").value = mp.username || "";
+    document.getElementById("nd-mp-pass").value = "";
+    document.getElementById("nd-mp-pass").placeholder = mp.has_password ? "留空则保持原密码不变" : "代理密码（可留空）";
+    document.getElementById("nd-mp-tls").checked = Boolean(mp.tls);
+
+    document.getElementById("nd-local-port").value = existing.port || "";
+  } else {
+    document.getElementById("node-modal-title").textContent = "新增节点通道";
+    switchNodeTab("subscription");
+    document.getElementById("nd-label").value = "";
+    document.getElementById("nd-region").value = "";
+    document.getElementById("nd-inc-all").value = "";
+    document.getElementById("nd-inc-any").value = "";
+    document.getElementById("nd-exc-any").value = "";
+    document.getElementById("nd-proxy-uri").value = "";
+    document.getElementById("nd-mp-type").value = "http";
+    document.getElementById("nd-mp-server").value = "";
+    document.getElementById("nd-mp-port").value = "";
+    document.getElementById("nd-mp-user").value = "";
+    document.getElementById("nd-mp-pass").value = "";
+    document.getElementById("nd-mp-pass").placeholder = "代理密码（可留空）";
+    document.getElementById("nd-mp-tls").checked = false;
+    document.getElementById("nd-local-port").value = "";
+  }
+
+  document.getElementById("node-modal").classList.add("show");
+  setTimeout(() => document.getElementById("nd-label").focus(), 60);
+}
+
+function closeNodeModal() {
+  editingNodeId = null;
+  document.getElementById("node-modal").classList.remove("show");
+}
+
+function splitKw(s) {
+  return String(s || "").split(/[,，\s]+/).map(x => x.trim()).filter(Boolean);
+}
+
+async function previewSubNodes() {
+  showFormErr("node-err", "");
+  const box = document.getElementById("nd-preview-box");
+  box.style.display = "block";
+  box.textContent = "正在从订阅筛选匹配节点...";
+  try {
+    const res = await fetchJson("/api/subscriptions/preview", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        profile_file: document.getElementById("nd-sub-file").value,
+        include_all: splitKw(document.getElementById("nd-inc-all").value),
+        include_any: splitKw(document.getElementById("nd-inc-any").value),
+        exclude_any: splitKw(document.getElementById("nd-exc-any").value),
+      }),
+    });
+    if (!res.total) {
+      box.innerHTML = '<span style="color:#fcd34d;">未匹配到任何节点，请调整关键词再试。</span>';
+      return;
+    }
+    const listHtml = (res.names || []).slice(0, 30).map(n => `<div>• ${esc(n)}</div>`).join("");
+    const more = res.total > 30 ? `<div style="color:var(--muted);margin-top:4px;">... 还有 ${res.total - 30} 条</div>` : "";
+    box.innerHTML = `<div style="color:#86efac;font-weight:700;margin-bottom:4px;">共匹配到 ${res.total} 条节点：</div>${listHtml}${more}`;
+  } catch (e) {
+    box.innerHTML = `<span style="color:#fca5a5;">预览失败：${esc(e.message)}</span>`;
+  }
+}
+
+async function parseManualProxyUri() {
+  showFormErr("node-err", "");
+  const uri = document.getElementById("nd-proxy-uri").value.trim();
+  if (!uri) return showFormErr("node-err", "请先粘贴代理链接");
+  try {
+    const res = await fetchJson("/api/proxy/parse", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ uri }),
+    });
+    const p = res.proxy || {};
+    document.getElementById("nd-mp-type").value = p.type || "http";
+    document.getElementById("nd-mp-server").value = p.server || "";
+    document.getElementById("nd-mp-port").value = p.port || "";
+    document.getElementById("nd-mp-user").value = p.username || "";
+    document.getElementById("nd-mp-pass").value = p.password || "";
+    document.getElementById("nd-mp-tls").checked = Boolean(p.tls);
+    showToast("已自动识别代理参数");
+  } catch (e) {
+    showFormErr("node-err", e.message);
+  }
+}
+
+async function saveNodeConfig() {
+  showFormErr("node-err", "");
+  const btn = document.getElementById("nd-save-btn");
+  const payload = {
+    label: document.getElementById("nd-label").value.trim(),
+    region: document.getElementById("nd-region").value.trim(),
+    source_type: activeNodeTab,
+  };
+  if (activeNodeTab === "subscription") {
+    payload.profile_file = document.getElementById("nd-sub-file").value;
+    payload.include_all = splitKw(document.getElementById("nd-inc-all").value);
+    payload.include_any = splitKw(document.getElementById("nd-inc-any").value);
+    payload.exclude_any = splitKw(document.getElementById("nd-exc-any").value);
+  } else if (activeNodeTab === "manual_proxy") {
+    payload.proxy_type = document.getElementById("nd-mp-type").value;
+    payload.server = document.getElementById("nd-mp-server").value.trim();
+    payload.proxy_port = document.getElementById("nd-mp-port").value;
+    payload.username = document.getElementById("nd-mp-user").value.trim();
+    payload.password = document.getElementById("nd-mp-pass").value;
+    payload.tls = document.getElementById("nd-mp-tls").checked;
+    payload.keep_password = true;
+  } else {
+    payload.port = document.getElementById("nd-local-port").value;
+  }
+
+  btn.disabled = true; btn.textContent = "保存中...";
+  try {
+    const url = editingNodeId ? `/api/channels/${encodeURIComponent(editingNodeId)}` : "/api/channels";
+    const method = editingNodeId ? "PUT" : "POST";
+    await fetchJson(url, {
+      method,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const isEdit = Boolean(editingNodeId);
+    closeNodeModal();
+    showToast(isEdit ? "节点通道配置已更新" : "新节点通道已创建并生效");
+    await refresh();
+  } catch (e) {
+    showFormErr("node-err", e.message);
+  } finally {
+    btn.disabled = false; btn.textContent = "保存节点";
+  }
+}
+
+async function confirmDeleteNode(chId) {
+  const ch = ((state && state.channels) || {})[chId] || {};
+  const label = ch.label || chId;
+  if (!confirm(`确定要删除节点通道「${label}」吗？\n（若为托管通道，后台对应进程也会安全停止；如仍有页面绑定该通道会自动拦截）`)) return;
+  try {
+    const res = await fetchJson(`/api/channels/${encodeURIComponent(chId)}`, { method: "DELETE" });
+    showToast(res.message || "节点通道已删除");
+    await refresh();
+  } catch (e) {
+    showToast("删除失败：" + e.message);
+  }
+}
+
+let currentMainView = "dashboard";
+let allSubscriptions = [];
+let selectedSubRef = "";
+let subProxiesRaw = [];
+let pickedProxyNames = new Set();
+let editingRemoteSubId = null;
+let clashPanelTab = "form";
+
+function switchMainView(viewName) {
+  currentMainView = viewName === "clash" ? "clash" : "dashboard";
+  document.getElementById("view-dashboard").style.display = currentMainView === "dashboard" ? "block" : "none";
+  document.getElementById("view-clash").style.display = currentMainView === "clash" ? "block" : "none";
+  document.getElementById("vtab-dashboard").classList.toggle("active", currentMainView === "dashboard");
+  document.getElementById("vtab-clash").classList.toggle("active", currentMainView === "clash");
+  if (currentMainView === "clash") {
+    initClashWorkbench();
+  }
+}
+
+async function initClashWorkbench() {
+  renderClashMatrix();
+  syncClashChannelSelectors();
+  await loadAllSubscriptions();
+  await loadChannelClashPanel();
+}
+
+function syncClashChannelSelectors() {
+  const chs = Object.values((state && state.channels) || {});
+  const managedChs = chs.filter(c => c.managed);
+
+  const targetSel = document.getElementById("clash-target-ch");
+  if (targetSel) {
+    const prev = targetSel.value;
+    targetSel.innerHTML = managedChs.length
+      ? managedChs.map(c => `<option value="${esc(c.id)}">${esc(c.label)}（端口 ${esc(c.port)}）</option>`).join("")
+      : '<option value="">暂无托管通道</option>';
+    if (prev && managedChs.some(c => c.id === prev)) targetSel.value = prev;
+  }
+
+  const cfgSel = document.getElementById("clash-cfg-ch");
+  if (cfgSel) {
+    const prev = cfgSel.value;
+    cfgSel.innerHTML = chs.length
+      ? chs.map(c => `<option value="${esc(c.id)}">${esc(c.label)}（端口 ${esc(c.port)}${c.managed ? "" : " · 本机"}）</option>`).join("")
+      : '<option value="">暂无通道</option>';
+    if (prev && chs.some(c => c.id === prev)) {
+      cfgSel.value = prev;
+    } else if (managedChs.length) {
+      cfgSel.value = managedChs[0].id;
+    }
+  }
+}
+
+function renderClashMatrix() {
+  const tbody = document.getElementById("clash-matrix-body");
+  if (!tbody || !state) return;
+  const activeEl = document.activeElement;
+  if (activeEl && tbody.contains(activeEl) && activeEl.tagName === "SELECT") {
+    return;
+  }
+  const accs = state.accounts || [];
+  const chs = state.channels || {};
+  const chList = Object.values(chs);
+
+  tbody.innerHTML = accs.map(a => {
+    const c = chs[a.channel] || {};
+    const chOpts = chList.map(opt =>
+      `<option value="${esc(opt.id)}" ${opt.id === a.channel ? "selected" : ""}>${esc(opt.label)} (${esc(opt.port)})</option>`
+    ).join("");
+
+    let nodeCell = '<span style="color:var(--muted);">本机外部软件控制</span>';
+    if (c.managed) {
+      const nodes = c.nodes || [];
+      if (nodes.length) {
+        const nOpts = nodes.map(n =>
+          `<option value="${esc(n)}" ${n === c.current_node ? "selected" : ""}>${esc(n)}</option>`
+        ).join("");
+        nodeCell = `<select onchange="quickSwitchNode('${esc(c.id)}', this.value)">${nOpts}</select>`;
+      } else {
+        nodeCell = `<span style="color:var(--muted);">${esc(c.current_node || "待加载")}</span>`;
+      }
+    }
+
+    const ipShow = c.managed ? (c.actual_ip || c.locked_ip || "等待探测") : (c.listening ? "本机端口在线" : "未检测到");
+    const delayTxt = c.managed && c.delay_ms > 0 ? ` · ${c.delay_ms}ms` : "";
+    const statusIcon = a.running ? "🟢" : "⚪";
+
+    return `
+      <tr>
+        <td>
+          <div style="font-weight:700;">${statusIcon} ${esc(a.flag || "🌐")} ${esc(a.name)}</div>
+          <div style="font-size:11px;color:var(--muted);">${esc(a.start_url || a.subtitle || "")}</div>
+        </td>
+        <td><select onchange="quickRebindPageChannel('${esc(a.id)}', this.value)">${chOpts}</select></td>
+        <td class="mono" style="font-weight:700;">${esc(a.port || c.port || "--")}</td>
+        <td>${nodeCell}</td>
+        <td class="mono">${esc(ipShow)}${esc(delayTxt)}</td>
+        <td>
+          <div class="card-acts">
+            ${c.managed ? `<button class="mini-btn" onclick="focusChannelSettings('${esc(c.id)}')">参数</button>` : ""}
+            <button class="mini-btn primary" onclick="openAccount('${esc(a.id)}')">${a.running ? "切前" : "打开"}</button>
+          </div>
+        </td>
+      </tr>
+    `;
+  }).join("") || '<tr><td colspan="6" style="text-align:center;color:var(--muted);padding:18px;">暂无窗口页面，点击右上角「＋ 新增窗口页面」即可添加。</td></tr>';
+}
+
+async function quickRebindPageChannel(accId, newChannelId) {
+  try {
+    await fetchJson(`/api/accounts/${encodeURIComponent(accId)}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ channel: newChannelId }),
+    });
+    showToast("已更新该窗口绑定通道与端口");
+    await refresh();
+  } catch (e) {
+    showToast("改绑失败：" + e.message);
+    await refresh();
+  }
+}
+
+async function quickSwitchNode(chId, nodeName) {
+  try {
+    const res = await fetchJson(`/api/channel/${encodeURIComponent(chId)}/switch`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: nodeName, lock_ip: true }),
+    });
+    showToast(`已切换线路节点（出口：${res.new_ip || "探测中"}）`);
+    await refresh();
+  } catch (e) {
+    showToast("切换节点失败：" + e.message);
+    await refresh();
+  }
+}
+
+function focusChannelSettings(chId) {
+  const sel = document.getElementById("clash-cfg-ch");
+  if (sel) {
+    sel.value = chId;
+    loadChannelClashPanel();
+    sel.scrollIntoView({ behavior: "smooth", block: "center" });
+  }
+}
+
+async function loadAllSubscriptions() {
+  try {
+    const res = await fetchJson("/api/subscriptions");
+    allSubscriptions = res.subscriptions || [];
+    if (!selectedSubRef || !allSubscriptions.some(s => s.ref === selectedSubRef)) {
+      const cur = allSubscriptions.find(s => s.is_current) || allSubscriptions[0];
+      selectedSubRef = cur ? cur.ref : "";
+    }
+    renderSubList();
+    if (selectedSubRef) {
+      await loadSubProxies(selectedSubRef);
+    }
+  } catch (e) {
+    showToast("加载订阅列表失败：" + e.message);
+  }
+}
+
+function renderSubList() {
+  const box = document.getElementById("clash-sub-list");
+  if (!box) return;
+  if (!allSubscriptions.length) {
+    box.innerHTML = '<div style="padding:14px;text-align:center;color:var(--muted);font-size:12px;">暂无本机或远程订阅，请点击右上角「＋ 添加远程订阅」导入链接。</div>';
+    return;
+  }
+  box.innerHTML = allSubscriptions.map(s => {
+    const isRemote = s.source === "remote";
+    const active = s.ref === selectedSubRef;
+    const meta = isRemote
+      ? `${s.proxy_count || 0} 条 · ${s.updated_at ? "更新于 " + s.updated_at : "待更新"}`
+      : `${s.proxy_count || 0} 条 · 本机客户端`;
+    const acts = isRemote ? `
+      <div class="card-acts" onclick="event.stopPropagation()">
+        <button class="mini-btn" onclick="openRemoteSubModal('${esc(s.id)}')">编辑</button>
+        <button class="mini-btn danger-btn" onclick="deleteRemoteSub('${esc(s.id)}')">删除</button>
+      </div>` : "";
+    return `
+      <div class="sub-row ${active ? "active" : ""}" onclick="selectSubscription('${esc(s.ref)}')">
+        <div style="min-width:0;">
+          <div style="display:flex;align-items:center;gap:6px;">
+            <span class="sub-src-tag ${isRemote ? "remote" : ""}">${isRemote ? "远程链接" : "本机订阅"}</span>
+            <span style="font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(s.name)}</span>
+          </div>
+          <div style="font-size:11px;color:var(--muted);margin-top:2px;">${esc(meta)}</div>
+        </div>
+        ${acts}
+      </div>
+    `;
+  }).join("");
+}
+
+async function selectSubscription(subRef) {
+  selectedSubRef = subRef;
+  pickedProxyNames.clear();
+  renderSubList();
+  await loadSubProxies(subRef);
+}
+
+async function loadSubProxies(subRef) {
+  const pool = document.getElementById("clash-proxy-pool");
+  const meta = document.getElementById("clash-pick-meta");
+  if (!subRef) return;
+  pool.innerHTML = '<div style="padding:16px;text-align:center;color:var(--muted);font-size:12px;">正在读取节点...</div>';
+  try {
+    const res = await fetchJson(`/api/subscriptions/proxies?sub_ref=${encodeURIComponent(subRef)}`);
+    subProxiesRaw = res.items || [];
+    const protoSel = document.getElementById("clash-node-proto");
+    const prevProto = protoSel.value;
+    protoSel.innerHTML = '<option value="">全部协议</option>' + (res.protocols || []).map(p =>
+      `<option value="${esc(p)}">${esc(p.toUpperCase())}</option>`
+    ).join("");
+    if (prevProto && (res.protocols || []).includes(prevProto)) protoSel.value = prevProto;
+    filterAndRenderSubProxies();
+  } catch (e) {
+    subProxiesRaw = [];
+    meta.textContent = "读取节点失败";
+    pool.innerHTML = `<div style="padding:16px;text-align:center;color:#fca5a5;font-size:12px;">${esc(e.message)}</div>`;
+  }
+}
+
+function getFilteredSubProxies() {
+  const q = (document.getElementById("clash-node-q").value || "").trim().toLowerCase();
+  const pr = (document.getElementById("clash-node-proto").value || "").trim().toLowerCase();
+  return subProxiesRaw.filter(it => {
+    if (q && !it.name.toLowerCase().includes(q)) return false;
+    if (pr && it.type !== pr) return false;
+    return true;
+  });
+}
+
+function filterAndRenderSubProxies() {
+  const pool = document.getElementById("clash-proxy-pool");
+  const meta = document.getElementById("clash-pick-meta");
+  const filtered = getFilteredSubProxies();
+  meta.textContent = `筛选 ${filtered.length} / ${subProxiesRaw.length} 条 · 已勾选 ${pickedProxyNames.size} 条`;
+  if (!filtered.length) {
+    pool.innerHTML = '<div style="padding:16px;text-align:center;color:var(--muted);font-size:12px;">没有符合条件的节点</div>';
+    return;
+  }
+  pool.innerHTML = filtered.slice(0, 300).map((it, idx) => {
+    const chk = pickedProxyNames.has(it.name) ? "checked" : "";
+    return `
+      <label class="proxy-pick-item" style="margin:0;">
+        <div class="proxy-pick-left">
+          <input type="checkbox" data-idx="${idx}" ${chk} onchange="togglePickProxy(this, decodeURIComponent('${encodeURIComponent(it.name)}'))">
+          <span title="${esc(it.name)}">${esc(it.name)}</span>
+        </div>
+        <span class="proto-badge">${esc(it.type || "proxy")}</span>
+      </label>
+    `;
+  }).join("");
+}
+
+function togglePickProxy(cb, name) {
+  if (cb.checked) pickedProxyNames.add(name);
+  else pickedProxyNames.delete(name);
+  const filtered = getFilteredSubProxies();
+  document.getElementById("clash-pick-meta").textContent =
+    `筛选 ${filtered.length} / ${subProxiesRaw.length} 条 · 已勾选 ${pickedProxyNames.size} 条`;
+}
+
+function selectAllSubNodes(check) {
+  const filtered = getFilteredSubProxies();
+  filtered.forEach(it => {
+    if (check) pickedProxyNames.add(it.name);
+    else pickedProxyNames.delete(it.name);
+  });
+  filterAndRenderSubProxies();
+}
+
+function invertSubNodes() {
+  const filtered = getFilteredSubProxies();
+  filtered.forEach(it => {
+    if (pickedProxyNames.has(it.name)) pickedProxyNames.delete(it.name);
+    else pickedProxyNames.add(it.name);
+  });
+  filterAndRenderSubProxies();
+}
+
+async function refreshSelectedSub(btn) {
+  if (!selectedSubRef) return showToast("请先选择一个订阅");
+  btn.disabled = true; btn.textContent = "刷新中...";
+  try {
+    const res = await fetchJson("/api/subscriptions/refresh", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ sub_ref: selectedSubRef }),
+    });
+    showToast(`订阅已刷新（共 ${res.proxy_count || 0} 条节点）`);
+    await loadAllSubscriptions();
+  } catch (e) {
+    showToast("刷新失败：" + e.message);
+  } finally {
+    btn.disabled = false; btn.textContent = "刷新订阅";
+  }
+}
+
+async function createChannelFromPickedNodes() {
+  if (!selectedSubRef) return showToast("请先选择订阅源");
+  if (!pickedProxyNames.size) return showToast("请先在上方勾选至少 1 条节点");
+  const label = document.getElementById("clash-new-ch-name").value.trim();
+  if (!label) return showToast("请填写新通道名称");
+  const region = document.getElementById("clash-new-ch-region").value.trim() || label;
+  try {
+    const res = await fetchJson("/api/channels", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        label,
+        region,
+        source_type: "subscription",
+        sub_ref: selectedSubRef,
+        selected_names: Array.from(pickedProxyNames),
+      }),
+    });
+    document.getElementById("clash-new-ch-name").value = "";
+    document.getElementById("clash-new-ch-region").value = "";
+    showToast(`已创建通道「${res.channel.label}」（端口 ${res.channel.port}）`);
+    await refresh();
+    await loadChannelClashPanel();
+  } catch (e) {
+    showToast("创建失败：" + e.message);
+  }
+}
+
+async function applyPickedNodesToChannel() {
+  if (!selectedSubRef) return showToast("请先选择订阅源");
+  if (!pickedProxyNames.size) return showToast("请先勾选要同步的节点");
+  const chId = document.getElementById("clash-target-ch").value;
+  if (!chId) return showToast("请先选择一个目标托管通道");
+  const replace = document.getElementById("clash-apply-mode").value === "replace";
+  if (replace && !confirm("覆盖模式会替换该通道当前全部节点列表，确定继续吗？")) return;
+  try {
+    const res = await fetchJson(`/api/channels/${encodeURIComponent(chId)}/apply-proxies`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        sub_ref: selectedSubRef,
+        selected_names: Array.from(pickedProxyNames),
+        replace,
+      }),
+    });
+    showToast(res.message || "节点已同步并热重载");
+    await refresh();
+    await loadChannelClashPanel();
+  } catch (e) {
+    showToast("同步失败：" + e.message);
+  }
+}
+
+function onRemoteSubFetchModeChange() {
+  const mode = document.getElementById("rs-fetch-mode").value;
+  document.getElementById("rs-proxy-port-wrap").style.display = mode === "proxy" ? "block" : "none";
+}
+
+function openRemoteSubModal(subId = null) {
+  showFormErr("sub-err", "");
+  editingRemoteSubId = subId || null;
+  const existing = subId ? allSubscriptions.find(s => s.source === "remote" && s.id === subId) : null;
+  if (existing) {
+    document.getElementById("sub-modal-title").textContent = `编辑远程订阅：${existing.name}`;
+    document.getElementById("rs-name").value = existing.name || "";
+    document.getElementById("rs-url").value = existing.url || "";
+    document.getElementById("rs-fetch-mode").value = existing.fetch_mode || "direct";
+    document.getElementById("rs-proxy-port").value = existing.proxy_port || "7892";
+  } else {
+    document.getElementById("sub-modal-title").textContent = "添加远程订阅链接";
+    document.getElementById("rs-name").value = "";
+    document.getElementById("rs-url").value = "";
+    document.getElementById("rs-fetch-mode").value = "direct";
+    document.getElementById("rs-proxy-port").value = "7892";
+  }
+  onRemoteSubFetchModeChange();
+  document.getElementById("sub-modal").classList.add("show");
+  setTimeout(() => document.getElementById("rs-name").focus(), 60);
+}
+
+function closeRemoteSubModal() {
+  editingRemoteSubId = null;
+  document.getElementById("sub-modal").classList.remove("show");
+}
+
+async function saveRemoteSub() {
+  showFormErr("sub-err", "");
+  const btn = document.getElementById("rs-save-btn");
+  const payload = {
+    name: document.getElementById("rs-name").value.trim(),
+    url: document.getElementById("rs-url").value.trim(),
+    fetch_mode: document.getElementById("rs-fetch-mode").value,
+    proxy_port: document.getElementById("rs-proxy-port").value,
+    fetch_now: true,
+  };
+  btn.disabled = true; btn.textContent = "拉取中...";
+  try {
+    let res;
+    if (editingRemoteSubId) {
+      res = await fetchJson(`/api/subscriptions/remote/${encodeURIComponent(editingRemoteSubId)}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+    } else {
+      res = await fetchJson("/api/subscriptions/remote", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+    }
+    if (res.subscription && res.subscription.ref) {
+      selectedSubRef = res.subscription.ref;
+    }
+    closeRemoteSubModal();
+    showToast("订阅已保存并完成拉取");
+    await loadAllSubscriptions();
+  } catch (e) {
+    showFormErr("sub-err", e.message);
+  } finally {
+    btn.disabled = false; btn.textContent = "保存并拉取";
+  }
+}
+
+async function deleteRemoteSub(subId) {
+  const s = allSubscriptions.find(x => x.source === "remote" && x.id === subId);
+  if (!confirm(`确定删除远程订阅「${s ? s.name : subId}」吗？`)) return;
+  try {
+    await fetchJson(`/api/subscriptions/remote/${encodeURIComponent(subId)}`, { method: "DELETE" });
+    if (selectedSubRef === `remote:${subId}`) selectedSubRef = "";
+    showToast("已删除远程订阅");
+    await loadAllSubscriptions();
+  } catch (e) {
+    showToast("删除失败：" + e.message);
+  }
+}
+
+function toggleDnsFields() {
+  const on = document.getElementById("cp-dns-enable").checked;
+  document.getElementById("cp-dns-extra").style.display = on ? "block" : "none";
+}
+
+function switchClashPanelTab(tabName) {
+  clashPanelTab = tabName === "yaml" ? "yaml" : "form";
+  document.getElementById("cp-tab-form").classList.toggle("active", clashPanelTab === "form");
+  document.getElementById("cp-tab-yaml").classList.toggle("active", clashPanelTab === "yaml");
+  document.getElementById("cp-sec-form").style.display = clashPanelTab === "form" ? "block" : "none";
+  document.getElementById("cp-sec-yaml").style.display = clashPanelTab === "yaml" ? "block" : "none";
+  if (clashPanelTab === "yaml") {
+    loadChannelYamlOnly();
+  }
+}
+
+async function loadChannelClashPanel() {
+  showFormErr("clash-panel-err", "");
+  const chId = document.getElementById("clash-cfg-ch").value;
+  if (!chId) return;
+  try {
+    const res = await fetchJson(`/api/channels/${encodeURIComponent(chId)}/clash-settings`);
+    const isManaged = Boolean(res.managed);
+    document.getElementById("cp-unmanaged-tip").style.display = isManaged ? "none" : "block";
+    document.getElementById("cp-managed-fields").style.display = isManaged ? "block" : "none";
+    document.getElementById("cp-tab-yaml").disabled = !isManaged;
+    if (!isManaged) {
+      if (clashPanelTab === "yaml") switchClashPanelTab("form");
+      return;
+    }
+    document.getElementById("cp-mixed-port").value = res.mixed_port || "";
+    document.getElementById("cp-ctrl-port").value = res.ctrl_port || "";
+    document.getElementById("cp-mode").value = res.mode || "rule";
+    document.getElementById("cp-log-level").value = res.log_level || "warning";
+    document.getElementById("cp-allow-lan").checked = Boolean(res.allow_lan);
+    document.getElementById("cp-ipv6").checked = Boolean(res.ipv6);
+    const dns = res.dns || {};
+    document.getElementById("cp-dns-enable").checked = Boolean(dns.enable);
+    document.getElementById("cp-dns-mode").value = dns.enhanced_mode || "fake-ip";
+    document.getElementById("cp-dns-ns").value = (dns.nameserver || ["223.5.5.5", "1.1.1.1"]).join(", ");
+    document.getElementById("cp-delay-url").value = res.delay_test_url || "";
+    toggleDnsFields();
+    if (clashPanelTab === "yaml") {
+      await loadChannelYamlOnly();
+    }
+  } catch (e) {
+    showFormErr("clash-panel-err", e.message);
+  }
+}
+
+async function saveChannelClashSettings() {
+  showFormErr("clash-panel-err", "");
+  const chId = document.getElementById("clash-cfg-ch").value;
+  if (!chId) return;
+  const btn = document.getElementById("cp-save-btn");
+  const payload = {
+    mixed_port: document.getElementById("cp-mixed-port").value,
+    ctrl_port: document.getElementById("cp-ctrl-port").value,
+    mode: document.getElementById("cp-mode").value,
+    log_level: document.getElementById("cp-log-level").value,
+    allow_lan: document.getElementById("cp-allow-lan").checked,
+    ipv6: document.getElementById("cp-ipv6").checked,
+    delay_test_url: document.getElementById("cp-delay-url").value.trim(),
+    dns: {
+      enable: document.getElementById("cp-dns-enable").checked,
+      enhanced_mode: document.getElementById("cp-dns-mode").value,
+      nameserver: document.getElementById("cp-dns-ns").value,
+    },
+  };
+  btn.disabled = true; btn.textContent = "热重载中...";
+  try {
+    await fetchJson(`/api/channels/${encodeURIComponent(chId)}/clash-settings`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    showToast("专业代理参数已保存并热生效");
+    await refresh();
+    await loadChannelClashPanel();
+  } catch (e) {
+    showFormErr("clash-panel-err", e.message);
+  } finally {
+    btn.disabled = false; btn.textContent = "保存并热重载";
+  }
+}
+
+async function loadChannelYamlOnly() {
+  showFormErr("clash-panel-err", "");
+  const chId = document.getElementById("clash-cfg-ch").value;
+  if (!chId) return;
+  try {
+    const res = await fetchJson(`/api/channels/${encodeURIComponent(chId)}/yaml`);
+    document.getElementById("cp-yaml-text").value = res.yaml_text || "";
+  } catch (e) {
+    showFormErr("clash-panel-err", e.message);
+  }
+}
+
+async function saveChannelYaml() {
+  showFormErr("clash-panel-err", "");
+  const chId = document.getElementById("clash-cfg-ch").value;
+  if (!chId) return;
+  const btn = document.getElementById("cp-yaml-save-btn");
+  const yaml_text = document.getElementById("cp-yaml-text").value;
+  btn.disabled = true; btn.textContent = "校验保存中...";
+  try {
+    const res = await fetchJson(`/api/channels/${encodeURIComponent(chId)}/yaml`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ yaml_text }),
+    });
+    showToast(res.message || "YAML 校验通过并已热生效");
+    await refresh();
+    await loadChannelClashPanel();
+  } catch (e) {
+    showFormErr("clash-panel-err", e.message);
+  } finally {
+    btn.disabled = false; btn.textContent = "校验并热生效";
+  }
+}
+
+let updateBannerDismissed = false;
+
+function dismissUpdateBanner() {
+  updateBannerDismissed = true;
+  render();
+}
+
+async function copyGitPullCmd() {
+  const cmd = "git pull --ff-only";
+  try {
+    await navigator.clipboard.writeText(cmd);
+    showToast("已复制：git pull --ff-only");
+  } catch (e) {
+    showToast("请手动在项目目录执行：git pull --ff-only");
+  }
+}
+
+async function checkUpdateNow() {
+  const btn = document.getElementById("btn-update");
+  if (btn) { btn.disabled = true; btn.textContent = "检查中..."; }
+  try {
+    const res = await fetchJson("/api/update/check", { method: "POST" });
+    updateBannerDismissed = false;
+    if (state) state.update_info = res;
+    render();
+    if (res.error) {
+      showToast(res.error);
+    } else if (res.has_update) {
+      showToast(`发现新版本 v${res.latest_version}，点击顶部横幅前往更新`);
+    } else {
+      showToast(`当前已是最新版本（v${res.current_version || "1.2.0"}）`);
+    }
+  } catch (e) {
+    showToast("检查更新失败：" + e.message);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "检查更新"; }
+  }
+}
+
+function handleHashIntent() {
+  const h = (location.hash || "").toLowerCase();
+  if (h === "#add-page") {
+    history.replaceState(null, "", location.pathname);
+    openPageModal();
+  } else if (h === "#add-node") {
+    history.replaceState(null, "", location.pathname);
+    openNodeModal();
+  } else if (h === "#clash") {
+    history.replaceState(null, "", location.pathname);
+    switchMainView("clash");
+  }
+}
+
+window.addEventListener("hashchange", handleHashIntent);
+
+(async () => {
+  await refresh();
+  handleHashIntent();
+})();
 setInterval(refresh, 5000);
 </script>
 </body>

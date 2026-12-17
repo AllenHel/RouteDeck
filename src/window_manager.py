@@ -202,7 +202,6 @@ if sys.platform == "win32":
                 if norm_dir and norm_dir in low.replace("/", "\\"):
                     isolated_pids[aid].add(pid)
                     matched_isolated = True
-                    break
             if matched_isolated:
                 continue
             if "--user-data-dir=" not in low:
@@ -318,6 +317,17 @@ if sys.platform == "win32":
                 "channel": acc.get("channel", ""),
                 "port": acc.get("port", 0),
                 "kind": acc.get("kind", "chrome"),
+                "start_url": acc.get("start_url", ""),
+                "env_mode": acc.get("env_mode")
+                or ("app" if acc.get("kind") == "app" else ("isolated" if acc.get("user_data_dir") else "chrome_profile")),
+                "user_data_dir": acc.get("user_data_dir") or "",
+                "profile_dir": acc.get("profile_dir") or "",
+                "reuse_account_id": acc.get("reuse_account_id") or "",
+                "taskbar_color": acc.get("taskbar_color", ""),
+                "taskbar_border": acc.get("taskbar_border", ""),
+                "taskbar_num": acc.get("taskbar_num", ""),
+                "taskbar_sub": acc.get("taskbar_sub", ""),
+                "process_name": acc.get("process_name", ""),
                 "running": running,
                 "window_count": len(wins),
                 "hwnd": wins[0]["hwnd"] if wins else None,
@@ -378,12 +388,34 @@ if sys.platform == "win32":
             }
 
         if cur.get("hwnd"):
+            if acc.get("start_url") and CHROME_EXE.exists():
+                creationflags = (
+                    getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
+                    | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+                )
+                try:
+                    subprocess.Popen(
+                        [str(CHROME_EXE), *(acc.get("launch_args") or [])],
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        creationflags=creationflags,
+                    )
+                    time.sleep(0.4)
+                except Exception:
+                    pass
+                _focus_hwnd(cur["hwnd"])
+                sync_taskbar_groups()
+                return {"ok": True, "action": "opened_url", "message": f"已在 {acc['name']} 窗口打开目标页面"}
             _focus_hwnd(cur["hwnd"])
             sync_taskbar_groups()
             return {"ok": True, "action": "focused", "message": f"已把 {acc['name']} 窗口拉到屏幕最前"}
 
         if not CHROME_EXE.exists():
             return {"ok": False, "error": "未找到本机 Chrome 浏览器程序"}
+
+        if acc.get("user_data_dir"):
+            os.makedirs(str(acc["user_data_dir"]), exist_ok=True)
 
         creationflags = (
             getattr(subprocess, "DETACHED_PROCESS", 0x00000008)

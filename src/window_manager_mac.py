@@ -89,7 +89,6 @@ def _classify_chrome_pids_mac(
             if norm_dir and norm_dir in low:
                 isolated_pids[aid].add(int(pid))
                 matched_isolated = True
-                break
         if matched_isolated:
             continue
 
@@ -363,6 +362,17 @@ def _match_windows_to_accounts(
             "channel": acc.get("channel", ""),
             "port": acc.get("port", 0),
             "kind": acc.get("kind", "chrome"),
+            "start_url": acc.get("start_url", ""),
+            "env_mode": acc.get("env_mode")
+            or ("app" if acc.get("kind") == "app" else ("isolated" if acc.get("user_data_dir") else "chrome_profile")),
+            "user_data_dir": acc.get("user_data_dir") or "",
+            "profile_dir": acc.get("profile_dir") or "",
+            "reuse_account_id": acc.get("reuse_account_id") or "",
+            "taskbar_color": acc.get("taskbar_color", ""),
+            "taskbar_border": acc.get("taskbar_border", ""),
+            "taskbar_num": acc.get("taskbar_num", ""),
+            "taskbar_sub": acc.get("taskbar_sub", ""),
+            "process_name": acc.get("process_name", ""),
             "running": running,
             "window_count": len(wins) if wins else (1 if running else 0),
             "hwnd": wins[0]["hwnd"] if wins else (pids[0] * 1000 + 1 if running and pids else None),
@@ -445,6 +455,20 @@ def launch_or_focus(
 
     if cur.get("windows"):
         w0 = cur["windows"][0]
+        if acc.get("start_url") and chrome_exe.exists():
+            try:
+                subprocess.Popen(
+                    [str(chrome_exe), *(acc.get("launch_args") or [])],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    start_new_session=True,
+                )
+                time.sleep(0.4)
+            except Exception:
+                pass
+            _focus_mac_window(w0["pid"], w0["win_index"])
+            return {"ok": True, "action": "opened_url", "message": f"已在 {acc['name']} 窗口打开目标页面"}
         ok, _err = _focus_mac_window(w0["pid"], w0["win_index"])
         if ok:
             return {"ok": True, "action": "focused", "message": f"已把 {acc['name']} 窗口拉到屏幕最前"}
@@ -456,6 +480,9 @@ def launch_or_focus(
 
     if not chrome_exe.exists():
         return {"ok": False, "error": f"未找到本机 Chrome 浏览器程序（{chrome_exe}）"}
+
+    if acc.get("user_data_dir"):
+        os.makedirs(str(acc["user_data_dir"]), exist_ok=True)
 
     try:
         subprocess.Popen(

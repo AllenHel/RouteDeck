@@ -68,11 +68,19 @@ def format_menubar_summary(status_data: dict) -> dict:
             "text": f"{flag} {name}（{region}）· {state_lbl}",
         })
 
+    upd = status_data.get("update_info") or {}
+    update_summary = {
+        "has_update": bool(upd.get("has_update")),
+        "latest_version": str(upd.get("latest_version") or ""),
+        "release_url": str(upd.get("release_url") or ""),
+    }
+
     return {
         "title": title,
         "overall_status": overall,
         "channels": channels_out,
         "accounts": accounts_out,
+        "update_info": update_summary,
     }
 
 
@@ -285,6 +293,16 @@ def main() -> None:
 
         def _rebuild_menu(self, summary: dict) -> None:
             self.menu.clear()
+            upd = summary.get("update_info") or {}
+            if upd.get("has_update") and upd.get("latest_version"):
+                rel_url = upd.get("release_url") or BASE_URL
+                self.menu.add(
+                    rumps.MenuItem(
+                        f"⬆ 发现新版本 v{upd['latest_version']}（点击前往更新）",
+                        callback=lambda _s, u=rel_url: webbrowser.open(u),
+                    )
+                )
+                self.menu.add(None)
             if summary["channels"]:
                 for ch in summary["channels"]:
                     self.menu.add(rumps.MenuItem(ch["text"]))
@@ -305,6 +323,9 @@ def main() -> None:
 
             self.menu.add(rumps.MenuItem("一键并排分开窗口", callback=self._on_separate))
             self.menu.add(rumps.MenuItem("立即巡检通道", callback=self._on_check_now))
+            self.menu.add(rumps.MenuItem("＋ 新增页面（管理台）", callback=self._on_open_add_page))
+            self.menu.add(rumps.MenuItem("＋ 新增节点（管理台）", callback=self._on_open_add_node))
+            self.menu.add(rumps.MenuItem("检查软件更新", callback=self._on_check_update))
             self.menu.add(rumps.MenuItem("打开网页总控台", callback=self._on_open_dashboard))
             banner_lbl = "✓ 显示顶部彩色身份提示条" if self._banner_enabled else "  显示顶部彩色身份提示条"
             self.menu.add(rumps.MenuItem(banner_lbl, callback=self._on_toggle_banner))
@@ -363,6 +384,38 @@ def main() -> None:
 
         def _on_open_dashboard(self, _sender) -> None:
             webbrowser.open(BASE_URL)
+
+        def _on_open_add_page(self, _sender) -> None:
+            webbrowser.open(BASE_URL + "/#add-page")
+
+        def _on_open_add_node(self, _sender) -> None:
+            webbrowser.open(BASE_URL + "/#add-node")
+
+        def _on_check_update(self, _sender) -> None:
+            def _do():
+                try:
+                    res = _http_post("/api/update/check", timeout=10.0)
+                    st = _http_get("/api/status", timeout=2.5)
+                    with self._lock:
+                        self._status_data = st
+                    if res.get("error"):
+                        rumps.notification("ary-ProxyMax", "检查更新提示", str(res["error"]))
+                    elif res.get("has_update"):
+                        rumps.notification(
+                            "ary-ProxyMax",
+                            "发现新版本",
+                            f"最新版本 v{res.get('latest_version')} 已发布，请从菜单前往更新",
+                        )
+                    else:
+                        rumps.notification(
+                            "ary-ProxyMax",
+                            "版本检查",
+                            f"当前已是最新版本（v{res.get('current_version', '')}）",
+                        )
+                except Exception as exc:
+                    rumps.notification("ary-ProxyMax", "检查更新失败", str(exc))
+
+            self._run_async(_do)
 
         def _on_toggle_banner(self, _sender) -> None:
             self._banner_enabled = not self._banner_enabled
