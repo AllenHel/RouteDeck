@@ -139,6 +139,8 @@ def make_handler(engine: GuardEngine):
             self.send_response(code)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -148,9 +150,30 @@ def make_handler(engine: GuardEngine):
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+
+        def _verify_local_request(self, is_write: bool = False) -> str | None:
+            """校验本地 Host（防 DNS rebinding）与写操作跨站 Origin/Referer。"""
+            allowed_hosts = {"127.0.0.1", "localhost", "::1"}
+            host_hdr = str(self.headers.get("Host") or "").strip()
+            if host_hdr:
+                parsed_host = urllib.parse.urlparse(f"http://{host_hdr}").hostname or ""
+                if parsed_host.lower() not in allowed_hosts:
+                    return "已拦截非本地 Host 访问请求"
+            if is_write:
+                for hdr_name in ("Origin", "Referer"):
+                    val = str(self.headers.get(hdr_name) or "").strip()
+                    if not val:
+                        continue
+                    parsed = urllib.parse.urlparse(val)
+                    hname = (parsed.hostname or "").lower()
+                    if hname not in allowed_hosts:
+                        return "已拦截跨站非法写请求"
+            return None
 
         def _read_body(self) -> dict:
             length = int(self.headers.get("Content-Length", 0))
@@ -170,6 +193,7 @@ def make_handler(engine: GuardEngine):
                 "macos_menubar": IS_MACOS,
             }
             snap["using_example_config"] = config.USING_EXAMPLE_CONFIG
+            snap["config_error"] = config.CONFIG_ERROR
             for cid, ch_snap in (snap.get("channels") or {}).items():
                 meta = config_manager.get_sanitized_channel_config(cid)
                 if meta:
@@ -185,6 +209,9 @@ def make_handler(engine: GuardEngine):
             return snap
 
         def do_GET(self):
+            sec_err = self._verify_local_request(is_write=False)
+            if sec_err:
+                return self._send_json({"ok": False, "error": sec_err}, 403)
             parsed_url = urllib.parse.urlparse(self.path)
             path = parsed_url.path
             qs = urllib.parse.parse_qs(parsed_url.query)
@@ -229,6 +256,9 @@ def make_handler(engine: GuardEngine):
                 self._send_json({"ok": False, "error": str(exc)}, 500)
 
         def do_POST(self):
+            sec_err = self._verify_local_request(is_write=True)
+            if sec_err:
+                return self._send_json({"ok": False, "error": sec_err}, 403)
             path = urllib.parse.urlparse(self.path).path
             parts = [urllib.parse.unquote(p) for p in path.strip("/").split("/") if p]
             try:
@@ -316,6 +346,19 @@ def make_handler(engine: GuardEngine):
                     mode = body.get("mode") or ""
                     res = engine.set_lock_mode(ch_id, mode)
                     self._send_json(res, 200 if res.get("ok") else 400)
+                elif path.startswith("/api/channel/") and path.endswith("/kill-switch"):
+                    ch_id = urllib.parse.unquote(path.split("/")[3])
+                    body = self._read_body()
+                    res = engine.set_kill_switch(ch_id, bool(body.get("enabled", False)))
+                    self._send_json(res, 200 if res.get("ok") else 400)
+                elif path.startswith("/api/channel/") and path.endswith("/kill"):
+                    ch_id = urllib.parse.unquote(path.split("/")[3])
+                    res = engine.kill_channel(ch_id)
+                    self._send_json(res, 200 if res.get("ok") else 400)
+                elif path.startswith("/api/channel/") and path.endswith("/resume"):
+                    ch_id = urllib.parse.unquote(path.split("/")[3])
+                    res = engine.resume_channel(ch_id)
+                    self._send_json(res, 200 if res.get("ok") else 400)
                 elif path.startswith("/api/window/") and path.endswith("/open"):
                     acc_id = path.split("/")[3]
                     snap = engine.get_snapshot()
@@ -344,6 +387,9 @@ def make_handler(engine: GuardEngine):
                 self._send_json({"ok": False, "error": str(exc)}, 500)
 
         def do_PUT(self):
+            sec_err = self._verify_local_request(is_write=True)
+            if sec_err:
+                return self._send_json({"ok": False, "error": sec_err}, 403)
             path = urllib.parse.urlparse(self.path).path
             try:
                 parts = [urllib.parse.unquote(p) for p in path.strip("/").split("/") if p]
@@ -377,6 +423,9 @@ def make_handler(engine: GuardEngine):
                 self._send_json({"ok": False, "error": str(exc)}, 500)
 
         def do_DELETE(self):
+            sec_err = self._verify_local_request(is_write=True)
+            if sec_err:
+                return self._send_json({"ok": False, "error": sec_err}, 403)
             path = urllib.parse.urlparse(self.path).path
             try:
                 parts = [urllib.parse.unquote(p) for p in path.strip("/").split("/") if p]

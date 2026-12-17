@@ -333,6 +333,76 @@ class TestResidentialAndLedger(unittest.TestCase):
             )
             self.assertEqual(eng2.get_snapshot()["account_notes"]["acc_jp_main"], "观察第4天，满7天后再操作")
 
+    def test_kill_switch_auto_stops_and_requires_resume(self):
+        stopped = []
+        respawned = []
+        listening_flag = [True]
+        ip_ref = [{"ip": "203.0.113.10", "country": "JP", "org": "AS2527 Sony"}]
+
+        with tempfile.TemporaryDirectory() as td:
+            eng = GuardEngine(
+                state_file=Path(td) / "state.json",
+                channels={
+                    "jp": {
+                        "id": "jp",
+                        "label": "日本家宽",
+                        "region": "日本",
+                        "port": 17893,
+                        "ctrl_port": 19093,
+                        "group": "JP",
+                        "managed": True,
+                        "default_lock_mode": "strict_ip",
+                        "default_locked_ip": "203.0.113.10",
+                    }
+                },
+                accounts=self._make_jp_accounts(),
+                port_check_fn=lambda _p: listening_flag[0],
+                get_group_fn=lambda _c, _g: {"current": "nodeA", "all": ["nodeA"]},
+                switch_node_fn=lambda _c, _g, _n: {},
+                get_exit_ip_fn=lambda _p: ip_ref[0],
+                test_delay_fn=lambda _c, _n: 120,
+                respawn_fn=lambda cid, _n: [respawned.append(cid), listening_flag.__setitem__(0, True), True][2],
+                stop_channel_fn=lambda cid, _p: [stopped.append(cid), listening_flag.__setitem__(0, False), True][2],
+                sleep_fn=lambda _s: None,
+                log_fn=lambda _m: None,
+            )
+
+            self.assertTrue(eng.set_kill_switch("jp", True)["ok"])
+            snap1 = eng.check_channel("jp")
+            self.assertEqual(snap1["status"], "ok")
+            self.assertFalse(snap1["killed"])
+
+            # 发生 IP 漂移应自动拉闸断流并停止通道
+            ip_ref[0] = {"ip": "198.51.100.88", "country": "US", "org": "AS99999 Cloud"}
+            snap2 = eng.check_channel("jp")
+            self.assertEqual(stopped, ["jp"])
+            self.assertTrue(snap2["killed"])
+            self.assertEqual(snap2["status"], "alert")
+            self.assertFalse(snap2["listening"])
+
+            # 后续巡检不得擅自重新拉起已熔断通道
+            respawned.clear()
+            snap3 = eng.check_channel("jp")
+            self.assertTrue(snap3["killed"])
+            self.assertEqual(respawned, [])
+
+            # 手动恢复后才重新拉起，且切回正常 IP 后恢复 ok
+            ip_ref[0] = {"ip": "203.0.113.10", "country": "JP", "org": "AS2527 Sony"}
+            res_res = eng.resume_channel("jp")
+            self.assertTrue(res_res["ok"])
+            self.assertEqual(respawned, ["jp"])
+            self.assertFalse(res_res["snapshot"]["killed"])
+            self.assertEqual(res_res["snapshot"]["status"], "ok")
+
+            # 手动熔断与真实 GuardEngine -> mac_menubar 状态契约一致
+            from src.mac_menubar import format_menubar_summary
+
+            k_res = eng.kill_channel("jp")
+            self.assertTrue(k_res["ok"])
+            summary = format_menubar_summary(eng.get_snapshot())
+            self.assertEqual(summary["title"], "🔴 PM")
+            self.assertIn("已熔断停流", summary["channels"][0]["text"])
+
 
 class TestSubscriptionAndExample(unittest.TestCase):
     def test_filter_and_merge_proxies(self):

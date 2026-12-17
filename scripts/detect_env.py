@@ -11,7 +11,6 @@ import shutil
 import socket
 import subprocess
 import sys
-import yaml
 
 IS_WINDOWS = sys.platform == "win32"
 IS_MACOS = sys.platform == "darwin"
@@ -81,6 +80,8 @@ def _detect_mac_default_browser() -> str:
 
 
 def main() -> None:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     if IS_MACOS:
         chrome_exe = _find_first([
             Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
@@ -109,7 +110,7 @@ def main() -> None:
             Path(os.path.expanduser("~/.config/mihomo-party")),
             Path(os.path.expanduser("~/.config/clash")),
         ])
-        clash_dir = Path(clash_dir_str) if clash_dir_str else Path("")
+        clash_dir = Path(clash_dir_str) if clash_dir_str else None
         chrome_user_data = Path(os.path.expanduser("~/Library/Application Support/Google/Chrome"))
         profile_bases = (Path(os.path.expanduser("~/ChromeProfiles")),)
     else:
@@ -122,9 +123,19 @@ def main() -> None:
             Path(r"C:\Program Files\Clash Verge\verge-mihomo.exe"),
             Path(r"C:\Program Files\Clash Verge\clash-verge-mihomo.exe"),
             Path(os.path.expandvars(r"%LOCALAPPDATA%\Programs\Clash Verge\verge-mihomo.exe")),
+            Path(r"C:\Program Files\Clash Party\resources\sidecar\mihomo.exe"),
+            Path(os.path.expandvars(r"%LOCALAPPDATA%\Programs\Clash Party\resources\sidecar\mihomo.exe")),
+            Path(r"C:\Program Files\Mihomo Party\resources\sidecar\mihomo.exe"),
+            Path(os.path.expandvars(r"%LOCALAPPDATA%\Programs\Mihomo Party\resources\sidecar\mihomo.exe")),
             Path(os.path.expandvars(r"%LOCALAPPDATA%\Programs\mihomo\mihomo.exe")),
         ])
-        clash_dir = Path(os.path.expandvars(r"%APPDATA%\io.github.clash-verge-rev.clash-verge-rev"))
+        clash_dir_str = _find_first([
+            Path(os.path.expandvars(r"%APPDATA%\io.github.clash-verge-rev.clash-verge-rev")),
+            Path(os.path.expandvars(r"%APPDATA%\clash-verge")),
+            Path(os.path.expandvars(r"%APPDATA%\mihomo-party")),
+            Path(os.path.expandvars(r"%APPDATA%\clash-party")),
+        ])
+        clash_dir = Path(clash_dir_str) if clash_dir_str else None
         chrome_user_data = Path(os.path.expandvars(r"%LOCALAPPDATA%\Google\Chrome\User Data"))
         profile_bases = (Path(os.path.expandvars(r"%USERPROFILE%\ChromeProfiles")),)
 
@@ -151,12 +162,15 @@ def main() -> None:
                 if sub.is_dir():
                     isolated_dirs.append({"path": str(sub), "name": sub.name})
 
-    # 3. 扫描 Clash 本地订阅名称（绝不输出订阅链接、密码或服务器）
+    # 3. 扫描 Clash 本地订阅名称（延迟导入 PyYAML，未装依赖时不崩溃，绝不输出订阅 URL、密码或服务器）
+    pyyaml_installed = importlib.util.find_spec("yaml") is not None
     clash_profiles: list[dict] = []
-    if str(clash_dir):
+    if clash_dir and pyyaml_installed:
         profiles_yaml = clash_dir / "profiles.yaml"
         if profiles_yaml.exists():
             try:
+                import yaml
+
                 meta = yaml.safe_load(profiles_yaml.read_text(encoding="utf-8")) or {}
                 cur = meta.get("current")
                 for it in meta.get("items") or []:
@@ -208,9 +222,10 @@ def main() -> None:
         "platform": PLATFORM_NAME,
         "python_exe": sys.executable,
         "python_version": sys.version.split()[0],
+        "pyyaml_installed": pyyaml_installed,
         "chrome_exe": chrome_exe,
         "mihomo_exe": mihomo_exe,
-        "clash_verge_dir": str(clash_dir) if str(clash_dir) and clash_dir.exists() else "",
+        "clash_verge_dir": str(clash_dir) if clash_dir and clash_dir.exists() else "",
         "default_chrome_user_data": str(chrome_user_data) if chrome_user_data.exists() else "",
         "default_chrome_profiles": default_profiles,
         "isolated_chrome_dirs": isolated_dirs,

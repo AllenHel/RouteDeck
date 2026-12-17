@@ -603,7 +603,7 @@ class TestUpdater(unittest.TestCase):
         )
         self.assertTrue(res_tag["has_update"])
         self.assertEqual(res_tag["latest_version"], "1.2.5")
-        self.assertTrue(res_tag["release_url"].endswith("/v1.2.5"))
+        self.assertTrue(res_tag["release_url"].endswith("/releases"))
 
         # 3. 已是最新版
         res_same = updater.check_for_updates(
@@ -667,7 +667,7 @@ class TestUpdater(unittest.TestCase):
 
             summary = format_menubar_summary(
                 {
-                    "overall_status": "ok",
+                    "overall": "ok",
                     "channels": {},
                     "accounts": [],
                     "update_info": {
@@ -679,10 +679,134 @@ class TestUpdater(unittest.TestCase):
             )
             self.assertTrue(summary["update_info"]["has_update"])
             self.assertEqual(summary["update_info"]["latest_version"], "1.4.0")
+
+            # 安全边界校验：外部 Origin / 恶意 Host 拦截，响应含安全头
+            bad_origin_req = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/update/check",
+                data=b"{}",
+                method="POST",
+                headers={"Origin": "https://evil.example"},
+            )
+            with self.assertRaises(urllib.error.HTTPError) as ctx_o:
+                urllib.request.urlopen(bad_origin_req, timeout=5)
+            self.assertEqual(ctx_o.exception.code, 403)
+
+            bad_host_req = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/health",
+                headers={"Host": "evil.example:7788"},
+            )
+            with self.assertRaises(urllib.error.HTTPError) as ctx_h:
+                urllib.request.urlopen(bad_host_req, timeout=5)
+            self.assertEqual(ctx_h.exception.code, 403)
+
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=5) as h_resp:
+                self.assertEqual(h_resp.headers.get("X-Content-Type-Options"), "nosniff")
+                self.assertEqual(h_resp.headers.get("X-Frame-Options"), "DENY")
         finally:
             engine.stop()
             server.shutdown()
             server.server_close()
+
+    def test_dns_preserve_rollback_config_error_and_privacy_regex(self):
+        # 1. 保留现有高级 DNS 字段并在热重载失败时自动回滚
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            cfg_file = td_path / "config.local.json"
+            rt_dir = td_path / "runtime"
+            ch_dir = rt_dir / "jp"
+            ch_dir.mkdir(parents=True, exist_ok=True)
+            cfg_file.write_text(
+                json.dumps(
+                    {
+                        "channels": [
+                            {
+                                "id": "jp",
+                                "label": "日本",
+                                "region": "日本",
+                                "port": 17893,
+                                "ctrl_port": 19093,
+                                "group": "JP",
+                                "managed": True,
+                                "config_path": "runtime/jp/config.yaml",
+                            }
+                        ],
+                        "accounts": [],
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            yaml_path = ch_dir / "config.yaml"
+            orig_yaml = yaml.safe_dump(
+                {
+                    "mixed-port": 17893,
+                    "external-controller": "127.0.0.1:19093",
+                    "mode": "rule",
+                    "dns": {
+                        "enable": True,
+                        "enhanced-mode": "fake-ip",
+                        "nameserver": ["223.5.5.5"],
+                        "fallback": ["https://1.1.1.1/dns-query"],
+                        "fake-ip-filter": ["*.lan"],
+                    },
+                    "proxies": [{"name": "p1", "type": "http", "server": "198.51.100.1", "port": 8080}],
+                    "proxy-groups": [{"name": "JP", "type": "select", "proxies": ["p1"]}],
+                    "rules": ["MATCH,JP"],
+                },
+                allow_unicode=True,
+                sort_keys=False,
+            )
+            yaml_path.write_text(orig_yaml, encoding="utf-8")
+
+            ok_res = config_manager.update_channel_clash_settings(
+                "jp",
+                {"mode": "global", "dns": {"enable": True, "enhanced_mode": "redir-host", "nameserver": "8.8.8.8"}},
+                reload_running=True,
+                config_file=cfg_file,
+                runtime_dir=rt_dir,
+                reload_fn=lambda _p, _path: True,
+                port_check_fn=lambda p: p == 19093,
+            )
+            self.assertTrue(ok_res["ok"])
+            updated_yaml = yaml.safe_load(yaml_path.read_text(encoding="utf-8"))
+            self.assertEqual(updated_yaml["dns"]["fallback"], ["https://1.1.1.1/dns-query"])
+            self.assertEqual(updated_yaml["dns"]["fake-ip-filter"], ["*.lan"])
+            self.assertEqual(updated_yaml["mode"], "global")
+
+            # 热重载失败应回滚 YAML 与 JSON 端口
+            fail_res = config_manager.update_channel_clash_settings(
+                "jp",
+                {"mixed_port": 17899, "mode": "direct"},
+                reload_running=True,
+                config_file=cfg_file,
+                runtime_dir=rt_dir,
+                stop_fn=lambda _id, _path: True,
+                respawn_fn=lambda _id, _n: False,
+                port_check_fn=lambda p: p == 19093,
+            )
+            self.assertFalse(fail_res["ok"])
+            self.assertIn("已自动回滚", fail_res["error"])
+            restored_yaml = yaml.safe_load(yaml_path.read_text(encoding="utf-8"))
+            self.assertEqual(restored_yaml["mixed-port"], 17893)
+            self.assertEqual(restored_yaml["mode"], "global")
+
+            # 2. 损坏 config.local.json 应记录 CONFIG_ERROR 且不静默回落示例
+            bad_json = td_path / "bad.json"
+            bad_json.write_text("{broken json", encoding="utf-8")
+            with patch.object(config, "LOCAL_CONFIG_FILE", bad_json), patch.object(
+                config, "LOG_FILE", td_path / "guard.log"
+            ):
+                loaded, is_ex, err = config._load_raw_config()
+                self.assertEqual(loaded, {})
+                self.assertFalse(is_ex)
+                self.assertIn("解析失败", err)
+
+        # 3. 隐私审计可识别 JSON 引号形式密钥且忽略占位词
+        from scripts import privacy_audit
+
+        secret_sample = '{"pass' + 'word": "RealSecretValue12345"}'
+        self.assertTrue(privacy_audit.has_secret_leak(secret_sample))
+        self.assertFalse(privacy_audit.has_secret_leak('{"token": "your_token_here_placeholder"}'))
 
 
 if __name__ == "__main__":

@@ -34,8 +34,30 @@ _ENCODED_LITERALS = [
 _SECRET_PATTERNS = [
     re.compile(r"ghp_[A-Za-z0-9]{20,}"),
     re.compile(r"github_pat_[A-Za-z0-9_]{20,}"),
-    re.compile(r"(?i)(password|passwd|uuid|secret|token)\s*:\s*['\"]?[A-Za-z0-9\-_]{8,}"),
+    re.compile(r"(?i)[\"']?(password|passwd|uuid|secret|token|api_key)[\"']?\s*[:=]\s*[\"']?[A-Za-z0-9_\-+/=]{12,}"),
 ]
+
+_PLACEHOLDER_WORDS = (
+    "your_token_here",
+    "example",
+    "placeholder",
+    "change_me",
+    "dummy",
+    "fake_",
+    "00000000-0000-0000",
+    "demo_pass",
+)
+
+
+def has_secret_leak(line: str) -> str:
+    """检查单行文本是否命中高风险凭据模式（自动跳过文档示例占位词）。"""
+    low = line.lower()
+    if any(w in low for w in _PLACEHOLDER_WORDS):
+        return ""
+    for pat in _SECRET_PATTERNS:
+        if pat.search(line):
+            return pat.pattern
+    return ""
 
 
 def _tracked_files() -> list[Path]:
@@ -67,9 +89,9 @@ def main() -> int:
             for lit in literals:
                 if lit in line:
                     violations.append(f"[PERSONAL_LITERAL] {rel}:{idx} matched sensitive token")
-            for pat in _SECRET_PATTERNS:
-                if pat.search(line):
-                    violations.append(f"[SECRET_PATTERN] {rel}:{idx} matched {pat.pattern}")
+            hit_pat = has_secret_leak(line)
+            if hit_pat:
+                violations.append(f"[SECRET_PATTERN] {rel}:{idx} matched {hit_pat}")
 
     if violations:
         print("PRIVACY AUDIT FAILED! Found violations:")

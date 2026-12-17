@@ -375,6 +375,11 @@ if sys.platform == "win32":
 
         if channel_snapshot:
             ch_snap = channel_snapshot.get(acc.get("channel", ""), {})
+            if ch_snap.get("killed"):
+                return {
+                    "ok": False,
+                    "error": f"{acc.get('region', '')}通道已熔断断流，请先在总控台恢复通道",
+                }
             if ch_snap.get("status") in ("alert", "ip_drift"):
                 return {
                     "ok": False,
@@ -591,6 +596,8 @@ if sys.platform == "win32":
                 pass
 
         _, classified = _match_windows_to_accounts()
+        chrome_count = sum(1 for a in ACCOUNTS if a.get("kind") == "chrome")
+        app_count = sum(1 for a in ACCOUNTS if a.get("kind") == "app")
         if classified["unsafe_default_pids"]:
             checks.append({
                 "id": "unsafe_chrome",
@@ -598,12 +605,13 @@ if sys.platform == "win32":
                 "title": "发现未绑定安全代理的默认 Chrome 进程",
                 "detail": "当前有普通 Chrome 没走指定家宽端口，请关闭它以防共用目录账号串线。",
             })
-        else:
+        elif chrome_count > 0:
+            note = f"（另有 {app_count} 个桌面软件仅作窗口归组，不接管网络流量）" if app_count else ""
             checks.append({
                 "id": "unsafe_chrome",
                 "level": "ok",
-                "title": "所有在跑账号窗口均走指定家宽",
-                "detail": "未发现脱轨或裸连的账号浏览器进程。",
+                "title": "所有在跑账号浏览器窗口均走指定家宽",
+                "detail": f"未发现脱轨或裸连的账号浏览器进程{note}。",
             })
 
         return checks

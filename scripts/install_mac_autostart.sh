@@ -22,6 +22,11 @@ cat > "$PLIST_PATH" <<EOF
 <dict>
   <key>Label</key>
   <string>com.aryproxymax.agent</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
   <key>ProgramArguments</key>
   <array>
     <string>/bin/bash</string>

@@ -25,22 +25,25 @@ def format_menubar_summary(status_data: dict) -> dict:
             "accounts": [],
         }
 
-    overall = str(status_data.get("overall_status") or "ok")
+    overall = str(status_data.get("overall") or status_data.get("overall_status") or "unknown")
     title_map = {
         "ok": "🟢 PM",
         "warning": "🟡 PM",
         "alert": "🔴 PM",
     }
-    title = title_map.get(overall, "⚪ PM")
 
     channels_out: list[dict] = []
+    any_killed = False
     for ch_id, ch in (status_data.get("channels") or {}).items():
         if not isinstance(ch, dict) or not ch.get("managed"):
             continue
         label = ch.get("label") or ch_id
-        ip = ch.get("current_ip") or "离线"
-        st = ch.get("status") or "warning"
-        badge_txt = {
+        ip = ch.get("actual_ip") or ch.get("locked_ip") or ch.get("current_ip") or "离线"
+        killed = bool(ch.get("killed"))
+        if killed:
+            any_killed = True
+        st = "alert" if killed else (ch.get("status") or "warning")
+        badge_txt = "已熔断停流" if killed else {
             "ok": "已锁正常",
             "warning": "波动恢复中",
             "alert": "异常告警",
@@ -49,8 +52,13 @@ def format_menubar_summary(status_data: dict) -> dict:
         channels_out.append({
             "id": ch_id,
             "status": st,
+            "killed": killed,
             "text": f"{label} · {ip} · {badge_txt}",
         })
+
+    if any_killed:
+        overall = "alert"
+    title = title_map.get(overall, "⚪ PM")
 
     accounts_out: list[dict] = []
     for acc in status_data.get("accounts") or []:
@@ -342,8 +350,9 @@ def main() -> None:
                 self._banner.hide()
                 return
             ch = (st.get("channels") or {}).get(acc.get("channel", ""), {})
-            ip_txt = ch.get("current_ip") or "离线"
-            banner_txt = f"{acc.get('flag', '')} {acc.get('name', aid)} ｜ {ch.get('label', '')} ｜ 出口 {ip_txt}"
+            ip_txt = ch.get("actual_ip") or ch.get("locked_ip") or ch.get("current_ip") or "离线"
+            suffix = "（已熔断停流）" if ch.get("killed") else ""
+            banner_txt = f"{acc.get('flag', '')} {acc.get('name', aid)} ｜ {ch.get('label', '')} ｜ 出口 {ip_txt}{suffix}"
             self._banner.show_text(banner_txt, acc.get("badge_color") or "#0369a1")
 
         def _run_async(self, fn) -> None:

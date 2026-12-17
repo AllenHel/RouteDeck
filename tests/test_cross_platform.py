@@ -142,12 +142,17 @@ class TestMacMenubarAndScripts(unittest.TestCase):
         empty_res = format_menubar_summary({})
         self.assertEqual(empty_res["title"], "⚪ PM")
 
+        # 缺失 overall 时应返回未知灰色，绝不默认假绿灯
+        no_overall = format_menubar_summary({"channels": {}, "accounts": []})
+        self.assertEqual(no_overall["title"], "⚪ PM")
+
+        # 使用真实 /api/status 字段（overall / actual_ip / locked_ip / killed）
         sample = {
-            "overall_status": "alert",
+            "overall": "alert",
             "channels": {
                 "daily": {"label": "日常", "managed": False},
-                "jp": {"label": "日本家宽", "managed": True, "current_ip": "203.0.113.10", "status": "ok"},
-                "us": {"label": "美国家宽", "managed": True, "current_ip": "198.51.100.20", "status": "ip_drift"},
+                "jp": {"label": "日本家宽", "managed": True, "actual_ip": "203.0.113.10", "status": "ok"},
+                "us": {"label": "美国家宽", "managed": True, "locked_ip": "198.51.100.20", "status": "ip_drift"},
             },
             "accounts": [
                 {"id": "a1", "name": "主号", "region": "日本", "flag": "🇯🇵", "kind": "chrome", "running": True},
@@ -159,12 +164,26 @@ class TestMacMenubarAndScripts(unittest.TestCase):
         self.assertEqual(res["title"], "🔴 PM")
         self.assertEqual(len(res["channels"]), 2)
         self.assertIn("203.0.113.10", res["channels"][0]["text"])
+        self.assertIn("198.51.100.20", res["channels"][1]["text"])
         self.assertEqual(len(res["accounts"]), 2)
         self.assertIn("切换", res["accounts"][0]["text"])
         self.assertIn("打开", res["accounts"][1]["text"])
 
+        # 已熔断停流通道即使 overall 未写也强制红灯并提示
+        killed_sample = {
+            "overall": "ok",
+            "channels": {
+                "jp": {"label": "日本家宽", "managed": True, "actual_ip": None, "killed": True, "status": "alert"},
+            },
+            "accounts": [],
+        }
+        res_k = format_menubar_summary(killed_sample)
+        self.assertEqual(res_k["title"], "🔴 PM")
+        self.assertIn("已熔断停流", res_k["channels"][0]["text"])
+
     def test_mac_shell_scripts_use_lf_and_valid_shebang(self):
         expected = [
+            "install_mac.sh",
             "start_mac.sh",
             "stop_mac.sh",
             "open_dashboard_mac.sh",

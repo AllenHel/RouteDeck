@@ -5,9 +5,14 @@
 
 ---
 
-## 第一步：只读环境侦测（必须最先执行）
+## 第一步：环境准备与只读侦测（推荐先跑安装脚本）
 
-在向用户提问或写入任何文件前，先运行跨平台只读环境侦测脚本：
+本仓库提供一键自检安装脚本，会自动创建项目 `.venv`（避开 macOS Homebrew PEP 668 限制）并校验 Python、Chrome、Mihomo 与依赖：
+
+- **Windows**：`powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install_win.ps1`
+- **macOS**：`bash scripts/install_mac.sh`
+
+若跳过安装脚本直接运行只读环境侦测脚本（`detect_env.py` 已兼容未安装 PyYAML 时的降级输出）：
 
 - **Windows**：
   ```powershell

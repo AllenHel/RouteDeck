@@ -1432,6 +1432,7 @@ def update_channel_clash_settings(
     reload_fn: Callable[[int, Path], bool] = clash_client.reload_config,
     stop_fn: Callable[[str, Path], bool] = stop_channel_mihomo,
     respawn_fn: Callable[[str, Optional[str]], bool] = default_respawn_mihomo,
+    port_check_fn: Callable[[int], bool] = is_port_listening,
 ) -> dict:
     """更新受控通道的 Clash 专业代理参数，并在端口变化时自动同步绑定页面与平滑重启内核。"""
     with _MGR_LOCK:
@@ -1470,6 +1471,11 @@ def update_channel_clash_settings(
             if new_port in used or new_ctrl_port in used:
                 return {"ok": False, "error": f"端口与通道「{other.get('label', other.get('id'))}」冲突，请换一个端口"}
 
+        if new_port != old_port and port_check_fn(new_port):
+            return {"ok": False, "error": f"目标本地代理端口 {new_port} 已被本机其他程序占用，请更换端口"}
+        if new_ctrl_port != old_ctrl_port and port_check_fn(new_ctrl_port):
+            return {"ok": False, "error": f"目标控制端口 {new_ctrl_port} 已被本机其他程序占用，请更换端口"}
+
         mode = str(payload.get("mode") or cfg.get("mode") or "rule").strip().lower()
         if mode not in ("rule", "global", "direct"):
             return {"ok": False, "error": "路由模式仅支持 rule / global / direct"}
@@ -1489,8 +1495,9 @@ def update_channel_clash_settings(
 
         if isinstance(payload.get("dns"), dict):
             dns_in = payload["dns"]
+            existing_dns = dict(cfg.get("dns")) if isinstance(cfg.get("dns"), dict) else {}
             if dns_in.get("enable"):
-                enh = str(dns_in.get("enhanced_mode") or "fake-ip").strip()
+                enh = str(dns_in.get("enhanced_mode") or existing_dns.get("enhanced-mode") or "fake-ip").strip()
                 if enh not in ("fake-ip", "redir-host"):
                     enh = "fake-ip"
                 ns = dns_in.get("nameserver")
@@ -1499,20 +1506,20 @@ def update_channel_clash_settings(
                 elif isinstance(ns, list):
                     ns_list = [str(x).strip() for x in ns if str(x).strip()]
                 else:
-                    ns_list = ["223.5.5.5", "1.1.1.1"]
+                    ns_list = existing_dns.get("nameserver") or ["223.5.5.5", "1.1.1.1"]
                 if not ns_list:
                     ns_list = ["223.5.5.5", "1.1.1.1"]
-                cfg["dns"] = {
-                    "enable": True,
-                    "enhanced-mode": enh,
-                    "nameserver": ns_list,
-                }
+                existing_dns["enable"] = True
+                existing_dns["enhanced-mode"] = enh
+                existing_dns["nameserver"] = ns_list
+                cfg["dns"] = existing_dns
             else:
-                existing_dns = cfg.get("dns") if isinstance(cfg.get("dns"), dict) else {}
                 existing_dns["enable"] = False
                 cfg["dns"] = existing_dns
 
-        shutil.copy2(cfg_path, cfg_path.with_suffix(".yaml.bak"))
+        raw_snapshot = copy.deepcopy(raw)
+        bak_path = cfg_path.with_suffix(".yaml.bak")
+        shutil.copy2(cfg_path, bak_path)
         cfg_path.write_text(yaml.safe_dump(cfg, allow_unicode=True, sort_keys=False), encoding="utf-8")
 
         target["port"] = new_port
@@ -1531,17 +1538,39 @@ def update_channel_clash_settings(
         save_raw_config(raw, config_file)
 
         if reload_running:
-            if ports_changed:
-                stop_fn(ch_id, cfg_path)
-                time.sleep(0.3)
-                respawn_fn(ch_id, None)
-            elif is_port_listening(new_ctrl_port):
-                try:
-                    reload_fn(new_ctrl_port, cfg_path)
-                except Exception:
-                    pass
-            else:
-                respawn_fn(ch_id, None)
+            apply_ok = True
+            apply_err = ""
+            try:
+                if ports_changed:
+                    stop_fn(ch_id, cfg_path)
+                    time.sleep(0.3)
+                    apply_ok = bool(respawn_fn(ch_id, None))
+                    if not apply_ok:
+                        apply_err = "新端口拉起内核失败"
+                elif port_check_fn(new_ctrl_port):
+                    apply_ok = bool(reload_fn(new_ctrl_port, cfg_path))
+                    if not apply_ok:
+                        apply_err = "控制接口拒绝重载该配置"
+                else:
+                    apply_ok = bool(respawn_fn(ch_id, None))
+                    if not apply_ok:
+                        apply_err = "代理内核启动失败"
+            except Exception as exc:
+                apply_ok = False
+                apply_err = str(exc)
+
+            if not apply_ok:
+                if bak_path.is_file():
+                    shutil.copy2(bak_path, cfg_path)
+                save_raw_config(raw_snapshot, config_file)
+                if ports_changed:
+                    respawn_fn(ch_id, None)
+                if engine is not None:
+                    engine.reload_from_config()
+                return {
+                    "ok": False,
+                    "error": f"底层代理重载失败，已自动回滚到修改前配置：{apply_err}",
+                }
 
         if engine is not None:
             engine.reload_from_config()
@@ -1575,6 +1604,7 @@ def save_channel_raw_yaml(
     reload_fn: Callable[[int, Path], bool] = clash_client.reload_config,
     stop_fn: Callable[[str, Path], bool] = stop_channel_mihomo,
     respawn_fn: Callable[[str, Optional[str]], bool] = default_respawn_mihomo,
+    port_check_fn: Callable[[int], bool] = is_port_listening,
 ) -> dict:
     """严格校验用户编辑的 YAML 配置，自动留备份并热重载生效。"""
     with _MGR_LOCK:
@@ -1625,15 +1655,22 @@ def save_channel_raw_yaml(
         if not isinstance(groups, list) or not groups or not isinstance(groups[0], dict) or not groups[0].get("name"):
             return {"ok": False, "error": "配置文件必须包含有效的 proxy-groups 策略组"}
 
+        old_port = int(target.get("port") or 0)
+        old_ctrl_port = int(target.get("ctrl_port") or 0)
+        if new_port != old_port and port_check_fn(new_port):
+            return {"ok": False, "error": f"目标 mixed-port {new_port} 已被本机其他程序占用，请更换端口"}
+        if new_ctrl_port != old_ctrl_port and port_check_fn(new_ctrl_port):
+            return {"ok": False, "error": f"目标 external-controller 端口 {new_ctrl_port} 已被本机其他程序占用，请更换端口"}
+
+        raw_snapshot = copy.deepcopy(raw)
         rt_dir = runtime_dir or config.RUNTIME_DIR
         cfg_path = _resolve_channel_yaml_path(target, rt_dir)
         cfg_path.parent.mkdir(parents=True, exist_ok=True)
+        bak_path = cfg_path.with_suffix(".yaml.bak")
         if cfg_path.is_file():
-            shutil.copy2(cfg_path, cfg_path.with_suffix(".yaml.bak"))
+            shutil.copy2(cfg_path, bak_path)
         cfg_path.write_text(yaml_text, encoding="utf-8")
 
-        old_port = int(target.get("port") or 0)
-        old_ctrl_port = int(target.get("ctrl_port") or 0)
         target["port"] = new_port
         target["ctrl_port"] = new_ctrl_port
         target["group"] = str(groups[0]["name"])
@@ -1644,17 +1681,39 @@ def save_channel_raw_yaml(
         save_raw_config(raw, config_file)
 
         if reload_running:
-            if ports_changed:
-                stop_fn(ch_id, cfg_path)
-                time.sleep(0.3)
-                respawn_fn(ch_id, None)
-            elif is_port_listening(new_ctrl_port):
-                try:
-                    reload_fn(new_ctrl_port, cfg_path)
-                except Exception:
-                    pass
-            else:
-                respawn_fn(ch_id, None)
+            apply_ok = True
+            apply_err = ""
+            try:
+                if ports_changed:
+                    stop_fn(ch_id, cfg_path)
+                    time.sleep(0.3)
+                    apply_ok = bool(respawn_fn(ch_id, None))
+                    if not apply_ok:
+                        apply_err = "新端口拉起内核失败"
+                elif port_check_fn(new_ctrl_port):
+                    apply_ok = bool(reload_fn(new_ctrl_port, cfg_path))
+                    if not apply_ok:
+                        apply_err = "控制接口拒绝重载该配置"
+                else:
+                    apply_ok = bool(respawn_fn(ch_id, None))
+                    if not apply_ok:
+                        apply_err = "代理内核启动失败"
+            except Exception as exc:
+                apply_ok = False
+                apply_err = str(exc)
+
+            if not apply_ok:
+                if bak_path.is_file():
+                    shutil.copy2(bak_path, cfg_path)
+                save_raw_config(raw_snapshot, config_file)
+                if ports_changed:
+                    respawn_fn(ch_id, None)
+                if engine is not None:
+                    engine.reload_from_config()
+                return {
+                    "ok": False,
+                    "error": f"底层代理重载失败，已自动回滚到修改前配置：{apply_err}",
+                }
 
         if engine is not None:
             engine.reload_from_config()

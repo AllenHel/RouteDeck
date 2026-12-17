@@ -20,6 +20,7 @@ from .config import (
     CHECK_INTERVAL_SEC,
     MAX_FAILS_BEFORE_RESCUE,
     MIHOMO_EXE,
+    RUNTIME_DIR,
     STATE_FILE,
     append_log,
 )
@@ -135,6 +136,7 @@ class GuardEngine:
         get_exit_ip_fn: Callable[[int], dict] = clash_client.get_exit_ip_info,
         test_delay_fn: Callable[[int, str], int] = clash_client.test_node_delay,
         respawn_fn: Callable[[str, Optional[str]], bool] = default_respawn_mihomo,
+        stop_channel_fn: Optional[Callable[[str, Path], bool]] = None,
         sleep_fn: Callable[[float], None] = time.sleep,
         log_fn: Callable[[str], None] = append_log,
     ) -> None:
@@ -147,6 +149,7 @@ class GuardEngine:
         self._get_exit_ip = get_exit_ip_fn
         self._test_delay = test_delay_fn
         self._respawn = respawn_fn
+        self._stop_channel = stop_channel_fn
         self._sleep = sleep_fn
         self._log = log_fn
 
@@ -204,10 +207,12 @@ class GuardEngine:
                     "lock_mode": lock_mode,
                     "lock_mode_label": "动态真家宽锁区" if lock_mode == "jp_residential" else "严锁单 IP",
                     "supports_residential_mode": bool(ch.get("trusted_country")),
+                    "kill_switch": bool(saved.get("kill_switch", False)),
+                    "killed": bool(saved.get("killed", False)),
                     "ip_matched": None,
                     "fail_count": 0,
-                    "status": "unknown",
-                    "message": "等待首轮检测",
+                    "status": "alert" if saved.get("killed") else "unknown",
+                    "message": "已触发熔断断流，请在总控台恢复通道" if saved.get("killed") else "等待首轮检测",
                     "updated_at": None,
                 }
 
@@ -222,6 +227,8 @@ class GuardEngine:
                         if ch.get("managed"):
                             ch_s = data["channels"].setdefault(cid, {})
                             ch_s.setdefault("lock_mode", ch.get("default_lock_mode", "strict_ip"))
+                            ch_s.setdefault("kill_switch", False)
+                            ch_s.setdefault("killed", False)
                     if not isinstance(data.get("ip_history"), list):
                         data["ip_history"] = []
                     notes = data.get("account_notes")
@@ -325,6 +332,15 @@ class GuardEngine:
             self._persistent["ip_history"] = history[:100]
             self._save_state()
 
+    def _invoke_stop_channel(self, ch_id: str) -> bool:
+        ch = self.channels.get(ch_id) or {}
+        cfg_path = Path(ch.get("config_path") or (RUNTIME_DIR / ch_id / "config.yaml"))
+        if self._stop_channel is not None:
+            return bool(self._stop_channel(ch_id, cfg_path))
+        from . import config_manager
+
+        return bool(config_manager.stop_channel_mihomo(ch_id, cfg_path))
+
     def check_channel(self, ch_id: str) -> dict:
         """执行单条受控家宽通道的存活、出口 IP 与方案 A 严锁巡检。"""
         ch = self.channels[ch_id]
@@ -338,7 +354,41 @@ class GuardEngine:
             locked_ip = ch_state.get("locked_ip")
             last_node = ch_state.get("last_node")
             lock_mode = ch_state.get("lock_mode") or ch.get("default_lock_mode", "strict_ip")
+            kill_switch = bool(ch_state.get("kill_switch", False))
+            is_killed = bool(ch_state.get("killed", False))
         lock_mode_label = "动态真家宽锁区" if lock_mode == "jp_residential" else "严锁单 IP"
+
+        if is_killed:
+            listening_now = self._port_check(port)
+            snap = {
+                "id": ch_id,
+                "label": label,
+                "region": ch["region"],
+                "port": port,
+                "ctrl_port": ctrl_port,
+                "group": group,
+                "managed": True,
+                "listening": listening_now,
+                "current_node": last_node or "",
+                "nodes": [],
+                "delay_ms": -1,
+                "actual_ip": None,
+                "ip_info": ch_state.get("last_ip_info") or {},
+                "locked_ip": locked_ip,
+                "lock_mode": lock_mode,
+                "lock_mode_label": lock_mode_label,
+                "supports_residential_mode": bool(ch.get("trusted_country")),
+                "kill_switch": kill_switch,
+                "killed": True,
+                "ip_matched": False,
+                "fail_count": self._fail_counts.get(ch_id, 0),
+                "status": "alert",
+                "message": f"{label}已触发熔断断流，核实安全后请在总控台点击「恢复通道」。",
+                "updated_at": datetime.now().strftime("%H:%M:%S"),
+            }
+            with self._lock:
+                self._snapshots[ch_id] = snap
+            return snap
 
         listening = self._port_check(port)
         ctrl_up = self._port_check(ctrl_port)
@@ -366,6 +416,8 @@ class GuardEngine:
                     "lock_mode": lock_mode,
                     "lock_mode_label": lock_mode_label,
                     "supports_residential_mode": bool(ch.get("trusted_country")),
+                    "kill_switch": kill_switch,
+                    "killed": False,
                     "ip_matched": False,
                     "fail_count": self._fail_counts.get(ch_id, 0) + 1,
                     "status": "alert",
@@ -563,6 +615,21 @@ class GuardEngine:
                     )
                     self._add_event("alert", ch_id, message)
 
+        killed_now = False
+        if status == "ip_drift" and kill_switch:
+            try:
+                self._invoke_stop_channel(ch_id)
+            except Exception as exc:
+                self._add_event("warning", ch_id, f"{label}自动熔断停流执行异常：{exc}")
+            killed_now = True
+            listening = False
+            status = "alert"
+            message += "（已自动熔断断流）"
+            with self._lock:
+                ch_state["killed"] = True
+                self._save_state()
+            self._add_event("alert", ch_id, f"{label}发生 IP 异常，已自动拉闸断流停止本地端口 {port}")
+
         snap = {
             "id": ch_id,
             "label": label,
@@ -581,6 +648,8 @@ class GuardEngine:
             "lock_mode": lock_mode,
             "lock_mode_label": lock_mode_label,
             "supports_residential_mode": bool(ch.get("trusted_country")),
+            "kill_switch": kill_switch,
+            "killed": killed_now,
             "ip_matched": ip_matched,
             "fail_count": self._fail_counts.get(ch_id, 0),
             "status": status,
@@ -622,6 +691,15 @@ class GuardEngine:
     def manual_switch(self, ch_id: str, node_name: str, lock_new_ip: bool = False) -> dict:
         """人工手动切换节点；若 lock_new_ip=True，则同步把新出口 IP 设为锁定基准。"""
         ch = self.channels[ch_id]
+        with self._lock:
+            ch_state = self._persistent.setdefault("channels", {}).setdefault(ch_id, {})
+            was_killed = bool(ch_state.get("killed"))
+            if was_killed:
+                ch_state["killed"] = False
+                self._save_state()
+        if was_killed or not self._port_check(ch["ctrl_port"]):
+            self._respawn(ch_id, node_name)
+            self._sleep(0.5)
         info = self._switch_node(ch["ctrl_port"], ch["group"], node_name)
         self._sleep(1.0)
         ip_info = self._get_exit_ip(ch["port"]) or {}
@@ -685,6 +763,56 @@ class GuardEngine:
         self._add_event("info", ch_id, f"{ch['label']}已切换为【{mode_cn}】模式")
         snap = self.check_channel(ch_id)
         return {"ok": True, "lock_mode": mode, "snapshot": snap}
+
+    def set_kill_switch(self, ch_id: str, enabled: bool) -> dict:
+        """开启或关闭通道 IP 漂移自动熔断拉闸保护。"""
+        if ch_id not in self.channels or not self.channels[ch_id].get("managed"):
+            return {"ok": False, "error": "未知或不可控通道"}
+        en = bool(enabled)
+        with self._lock:
+            ch_state = self._persistent.setdefault("channels", {}).setdefault(ch_id, {})
+            ch_state["kill_switch"] = en
+            self._save_state()
+            if ch_id in self._snapshots:
+                self._snapshots[ch_id]["kill_switch"] = en
+        label = self.channels[ch_id]["label"]
+        self._add_event("info", ch_id, f"{label}已{'开启' if en else '关闭'} IP 漂移自动熔断保护")
+        return {"ok": True, "kill_switch": en, "snapshot": self._snapshots.get(ch_id, {})}
+
+    def kill_channel(self, ch_id: str) -> dict:
+        """立即手动熔断通道，停止该通道代理监听以阻断出口流量。"""
+        if ch_id not in self.channels or not self.channels[ch_id].get("managed"):
+            return {"ok": False, "error": "未知或不可控通道"}
+        try:
+            self._invoke_stop_channel(ch_id)
+        except Exception as exc:
+            return {"ok": False, "error": f"停流失败：{exc}"}
+        with self._lock:
+            ch_state = self._persistent.setdefault("channels", {}).setdefault(ch_id, {})
+            ch_state["killed"] = True
+            self._save_state()
+        label = self.channels[ch_id]["label"]
+        self._add_event("alert", ch_id, f"已手动熔断停止 {label}（端口 {self.channels[ch_id]['port']}）")
+        snap = self.check_channel(ch_id)
+        return {"ok": True, "killed": True, "snapshot": snap}
+
+    def resume_channel(self, ch_id: str) -> dict:
+        """解除通道熔断锁定并重新拉起代理内核。"""
+        if ch_id not in self.channels or not self.channels[ch_id].get("managed"):
+            return {"ok": False, "error": "未知或不可控通道"}
+        with self._lock:
+            ch_state = self._persistent.setdefault("channels", {}).setdefault(ch_id, {})
+            ch_state["killed"] = False
+            last_node = ch_state.get("last_node")
+            self._fail_counts[ch_id] = 0
+            self._save_state()
+        ok = self._respawn(ch_id, last_node)
+        label = self.channels[ch_id]["label"]
+        self._add_event("info", ch_id, f"已解除 {label} 熔断锁定并尝试恢复运行")
+        snap = self.check_channel(ch_id)
+        if not ok and not snap.get("listening"):
+            return {"ok": False, "error": f"{label}恢复拉起失败，请检查节点配置", "snapshot": snap}
+        return {"ok": True, "killed": False, "snapshot": snap}
 
     def set_account_note(self, acc_id: str, note: str) -> dict:
         """保存或清空账号的手动风控/备忘备注（最长 120 字）。"""
@@ -827,6 +955,8 @@ class GuardEngine:
                         snap["group"] = ch["group"]
                         snap["managed"] = True
                         snap["supports_residential_mode"] = bool(ch.get("trusted_country"))
+                        snap["kill_switch"] = bool(saved.get("kill_switch", False))
+                        snap["killed"] = bool(saved.get("killed", False))
                         self._fail_counts.setdefault(cid, 0)
 
             notes = self._persistent.setdefault("account_notes", {})

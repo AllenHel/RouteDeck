@@ -25,10 +25,11 @@ EXAMPLE_CONFIG_FILE = BASE_DIR / "config.example.json"
 STATE_FILE = BASE_DIR / "state.json"
 LOG_FILE = LOGS_DIR / "guard.log"
 
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.2.1"
 GITHUB_REPO = "AllenHel/ary-ProxyMax"
 GITHUB_RELEASES_URL = f"https://github.com/{GITHUB_REPO}/releases"
 UPDATE_CHECK_TTL_SEC = 6 * 3600
+CONFIG_ERROR: str = ""
 
 
 def _expand_path(raw: str) -> Path | None:
@@ -129,18 +130,26 @@ def _detect_chrome_user_data(configured: str = "", platform_name: str = PLATFORM
     return p or default_dir
 
 
-def _load_raw_config() -> tuple[dict, bool]:
+def _load_raw_config() -> tuple[dict, bool, str]:
     if LOCAL_CONFIG_FILE.exists():
         try:
-            return json.loads(LOCAL_CONFIG_FILE.read_text(encoding="utf-8")), False
-        except Exception:
-            pass
+            return json.loads(LOCAL_CONFIG_FILE.read_text(encoding="utf-8")), False, ""
+        except Exception as exc:
+            err_msg = f"本地配置文件 config.local.json 解析失败（{exc}），已暂停使用该配置。"
+            try:
+                LOGS_DIR.mkdir(parents=True, exist_ok=True)
+                ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                with LOG_FILE.open("a", encoding="utf-8") as f:
+                    f.write(f"[{ts}] {err_msg}\n")
+            except OSError:
+                pass
+            return {}, False, err_msg
     if EXAMPLE_CONFIG_FILE.exists():
         try:
-            return json.loads(EXAMPLE_CONFIG_FILE.read_text(encoding="utf-8")), True
-        except Exception:
-            pass
-    return {}, True
+            return json.loads(EXAMPLE_CONFIG_FILE.read_text(encoding="utf-8")), True, ""
+        except Exception as exc:
+            return {}, True, f"示例配置文件读取失败（{exc}）"
+    return {}, True, ""
 
 
 _CFG_LOCK = threading.RLock()
@@ -200,6 +209,7 @@ def _build_runtime_structures(raw_cfg: dict) -> tuple[dict[str, dict], list[dict
                 args.append(f"--profile-directory={acc['profile_dir']}")
             if acc.get("port"):
                 args.append(f"--proxy-server=http://127.0.0.1:{acc['port']}")
+                args.append("--force-webrtc-ip-handling-policy=disable_non_proxied_udp")
             args.extend(["--no-first-run", "--no-default-browser-check"])
             if start_url:
                 args.append(start_url)
@@ -211,7 +221,7 @@ def _build_runtime_structures(raw_cfg: dict) -> tuple[dict[str, dict], list[dict
     return channels_out, accounts_out, sub_sync, health_cfg
 
 
-_RAW_CFG, USING_EXAMPLE_CONFIG = _load_raw_config()
+_RAW_CFG, USING_EXAMPLE_CONFIG, CONFIG_ERROR = _load_raw_config()
 APP_NAME = str(_RAW_CFG.get("app_name") or "ary-ProxyMax")
 
 _panel = _RAW_CFG.get("panel") or {}
@@ -243,13 +253,14 @@ def reload_runtime_config(
     using_example: bool | None = None,
 ) -> dict:
     """原地热重载模块级 CHANNELS / ACCOUNTS / SUBSCRIPTION_SYNC / HEALTH_CHECK_CFG。"""
-    global _RAW_CFG, USING_EXAMPLE_CONFIG
+    global _RAW_CFG, USING_EXAMPLE_CONFIG, CONFIG_ERROR
     with _CFG_LOCK:
         if raw_cfg is None:
-            loaded_cfg, loaded_example = _load_raw_config()
+            loaded_cfg, loaded_example, load_err = _load_raw_config()
         else:
             loaded_cfg = copy.deepcopy(raw_cfg)
             loaded_example = bool(using_example) if using_example is not None else False
+            load_err = ""
 
         channels_new, accounts_new, sub_new, health_new = _build_runtime_structures(loaded_cfg)
 
@@ -266,6 +277,7 @@ def reload_runtime_config(
 
         _RAW_CFG = loaded_cfg
         USING_EXAMPLE_CONFIG = loaded_example
+        CONFIG_ERROR = load_err
         return copy.deepcopy(_RAW_CFG)
 
 

@@ -71,7 +71,8 @@ def _build_opener(channels: dict | None = None) -> urllib.request.OpenerDirector
         return urllib.request.build_opener(
             urllib.request.ProxyHandler({"http": proxy_url, "https": proxy_url})
         )
-    return urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    # 无可用本地通道端口时，遵循系统默认代理设置
+    return urllib.request.build_opener()
 
 
 def _default_fetch_json(url: str, current_version: str) -> object:
@@ -148,12 +149,12 @@ def check_for_updates(
             if isinstance(rel_data, dict) and rel_data.get("tag_name"):
                 latest_tag = str(rel_data["tag_name"]).strip()
                 release_url = str(rel_data.get("html_url") or release_url)
-                release_notes = str(rel_data.get("body") or "").strip()[:240]
+                release_notes = str(rel_data.get("body") or "").strip()[:1200]
         except Exception as exc:
             code = getattr(exc, "code", None)
             if code != 404:
                 raise
-            # 尚未发布 Release 时自动兜底检查最新 Tag
+            # 尚未发布 Release 时自动兜底检查最新 Tag（链接仍指向 releases 列表避免跳 404）
             tags_data = fetcher(tags_url)
             if isinstance(tags_data, list) and tags_data:
                 valid_tags = [
@@ -164,7 +165,7 @@ def check_for_updates(
                 if valid_tags:
                     best = max(valid_tags, key=parse_semver)
                     latest_tag = best
-                    release_url = f"https://github.com/{repo}/releases/tag/{best}"
+                    release_url = f"https://github.com/{repo}/releases"
     except Exception as exc:
         err_msg = f"检查更新失败：{exc}"
 
