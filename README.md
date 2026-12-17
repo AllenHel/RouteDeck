@@ -1,4 +1,4 @@
-# ary-ProxyMax
+# Ary-ProxyMax
 
 **Windows & macOS 双平台多账号独立窗口与纯净家宽代理防关联总控台** —— 专为多区域、多账号长期稳定养号与防串线场景打造。
 
