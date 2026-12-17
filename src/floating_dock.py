@@ -5,6 +5,7 @@ import ctypes
 import json
 import sys
 import threading
+import time
 import tkinter as tk
 from tkinter import ttk
 import urllib.error
@@ -13,14 +14,21 @@ import webbrowser
 
 from PIL import Image, ImageDraw, ImageTk
 
-from .config import PANEL_HOST, PANEL_PORT, compute_drawer_badge_rect
+from .config import (
+    PANEL_HOST,
+    PANEL_PORT,
+    RUNTIME_DIR,
+    compute_dock_rect,
+    compute_drawer_badge_rect,
+)
 
 API_BASE = f"http://{PANEL_HOST}:{PANEL_PORT}"
 _DIRECT_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 _MUTEX_HANDLE = None
+_DOCK_POS_FILE = RUNTIME_DIR / "dock_pos.json"
 
-COLLAPSED_W = 28
-COLLAPSED_H = 118
+COLLAPSED_W = 32
+COLLAPSED_H = 138
 EXPANDED_W = 314
 
 ALPHA_COLLAPSED = 0.86
@@ -406,7 +414,6 @@ class FloatingDock:
             pass
         self.root.configure(bg=COLORS["bg"])
 
-        self.side = "right"
         self.pinned = False
         self.expanded = False
         self.blink_on = True
@@ -414,10 +421,14 @@ class FloatingDock:
         self.latest_data: dict | None = None
         self.toast_msg: str = ""
         self._stop_event = threading.Event()
-        self._collapse_job = None
+        self._drag_start_x = 0
         self._drag_start_y = 0
+        self._drag_orig_x = 0
         self._drag_orig_y = 0
         self._dragging = False
+        self._panel_dragging = False
+        self._panel_pos = (0, 0)
+        self._expand_ts = 0.0
         self._badge_styled_hwnd: int = 0
         self._dialog_open = False
         self._menu_open = False
@@ -450,19 +461,42 @@ class FloatingDock:
 
         self.screen_w = self.root.winfo_screenwidth()
         self.screen_h = self.root.winfo_screenheight()
-        self.y_pos = int(self.screen_h * 0.26)
+        self.anchor_x, self.anchor_y = self._load_dock_pos()
+        self.side = "right" if (self.anchor_x + COLLAPSED_W / 2.0) >= (self.screen_w / 2.0) else "left"
 
         self._build_ui()
         self._build_badge_window()
-        self._apply_geometry(expanded=True)
+        self._apply_geometry(expanded=False)
         self._bind_events()
         self._ensure_topmost()
         self._start_poller()
         self._start_active_watcher()
         self._blink_tick()
-        self._pointer_watch_tick()
         self._topmost_tick()
-        self.root.after(2500, self._auto_collapse_after_boot)
+
+    def _load_dock_pos(self) -> tuple[int, int]:
+        default_x = max(4, self.screen_w - COLLAPSED_W - 4)
+        default_y = max(4, int(self.screen_h * 0.26))
+        try:
+            if _DOCK_POS_FILE.exists():
+                raw = json.loads(_DOCK_POS_FILE.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    x = int(raw.get("x", default_x))
+                    y = int(raw.get("y", default_y))
+                    cx = max(4, min(x, max(4, self.screen_w - COLLAPSED_W - 4)))
+                    cy = max(4, min(y, max(4, self.screen_h - COLLAPSED_H - 4)))
+                    return cx, cy
+        except Exception:
+            pass
+        return default_x, default_y
+
+    def _save_dock_pos(self) -> None:
+        try:
+            RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
+            payload = {"x": int(self.anchor_x), "y": int(self.anchor_y)}
+            _DOCK_POS_FILE.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        except Exception:
+            pass
 
     def _build_ui(self) -> None:
         # 1. 收起态：极简深蓝灰半透明小竖条（无粗黄外框）
@@ -475,38 +509,47 @@ class FloatingDock:
         self._strip_accent = COLORS["ok"]
         self._draw_strip_canvas()
 
-        # 2. 展开态：DWM 原生圆角 + 半透明玻璃感面板（全功能面板直出，免右键）
+        # 2. 展开态：DWM 原生圆角 + 半透明玻璃感面板（全功能面板直出，免右键，顶栏可拖动并带收起按钮）
         self.panel_frame = tk.Frame(self.root, bg=COLORS["bg"], highlightthickness=0, bd=0)
 
-        hdr = tk.Frame(self.panel_frame, bg=COLORS["bg"])
+        hdr = tk.Frame(self.panel_frame, bg=COLORS["bg"], cursor="fleur")
         hdr.pack(fill="x", padx=11, pady=(10, 5))
+        self.hdr_frame = hdr
         self.hdr_dot = tk.Label(
-            hdr, text="●", bg=COLORS["bg"], fg=COLORS["ok"], font=("Microsoft YaHei UI", 10)
+            hdr, text="●", bg=COLORS["bg"], fg=COLORS["ok"], font=("Microsoft YaHei UI", 10), cursor="fleur"
         )
         self.hdr_dot.pack(side="left")
-        tk.Label(
+        self.hdr_title = tk.Label(
             hdr, text="ary-ProxyMax", bg=COLORS["bg"], fg=COLORS["text"],
-            font=("Microsoft YaHei UI", 10, "bold"),
-        ).pack(side="left", padx=(4, 0))
+            font=("Microsoft YaHei UI", 10, "bold"), cursor="fleur",
+        )
+        self.hdr_title.pack(side="left", padx=(4, 0))
+
+        self.btn_collapse = RoundButton(
+            hdr, text="—", command=self._collapse,
+            bg_parent=COLORS["bg"], fill=COLORS["btn"], hover_fill=COLORS["btn_hover"],
+            fg=COLORS["muted"], radius=7, font=("Microsoft YaHei UI", 8, "bold"), width=24, height=23,
+        )
+        self.btn_collapse.pack(side="right")
 
         self.btn_open_dash = RoundButton(
             hdr, text="总控台", command=self.open_dashboard,
             bg_parent=COLORS["bg"], fill=COLORS["btn_primary"], hover_fill=COLORS["btn_primary_hover"],
-            fg="#ffffff", radius=7, font=("Microsoft YaHei UI", 8, "bold"), width=56, height=23,
+            fg="#ffffff", radius=7, font=("Microsoft YaHei UI", 8, "bold"), width=52, height=23,
         )
-        self.btn_open_dash.pack(side="right")
+        self.btn_open_dash.pack(side="right", padx=(0, 4))
 
         self.btn_side = RoundButton(
             hdr, text="⇄", command=self.toggle_side,
             bg_parent=COLORS["bg"], fill=COLORS["btn"], hover_fill=COLORS["btn_hover"],
-            fg=COLORS["muted"], radius=7, font=("Microsoft YaHei UI", 9, "bold"), width=26, height=23,
+            fg=COLORS["muted"], radius=7, font=("Microsoft YaHei UI", 9, "bold"), width=24, height=23,
         )
         self.btn_side.pack(side="right", padx=(0, 4))
 
         self.btn_pin = RoundButton(
             hdr, text="📌", command=self.toggle_pin,
             bg_parent=COLORS["bg"], fill=COLORS["btn"], hover_fill=COLORS["btn_hover"],
-            fg=COLORS["muted"], radius=7, font=("Segoe UI Emoji", 8), width=26, height=23,
+            fg=COLORS["muted"], radius=7, font=("Segoe UI Emoji", 8), width=24, height=23,
         )
         self.btn_pin.pack(side="right", padx=(0, 4))
 
@@ -611,9 +654,9 @@ class FloatingDock:
         self._strip_dot_ref = dot_img
         cx = COLLAPSED_W / 2.0
         c.create_image(cx, 20, image=dot_img, anchor="center")
-        for idx, ch in enumerate(("代", "理", "控")):
+        for idx, ch in enumerate(("代", "理", "总", "控")):
             c.create_text(
-                cx, 44 + idx * 24, text=ch, fill="#e2e8f0",
+                cx, 46 + idx * 23, text=ch, fill="#e2e8f0",
                 font=("Microsoft YaHei UI", 9, "bold"),
             )
 
@@ -729,35 +772,42 @@ class FloatingDock:
         self.expanded = expanded
         self.screen_w = self.root.winfo_screenwidth()
         self.screen_h = self.root.winfo_screenheight()
-        self.y_pos = max(40, min(self.y_pos, self.screen_h - self._expanded_h - 40))
+        x, y, w, h = compute_dock_rect(
+            self.anchor_x,
+            self.anchor_y,
+            expanded,
+            self.screen_w,
+            self.screen_h,
+            collapsed_w=COLLAPSED_W,
+            collapsed_h=COLLAPSED_H,
+            expanded_w=EXPANDED_W,
+            expanded_h=self._expanded_h,
+        )
         if expanded:
-            w, h = EXPANDED_W, self._expanded_h
-            x = (self.screen_w - w - 6) if self.side == "right" else 6
+            self._panel_pos = (x, y)
             self.strip_frame.pack_forget()
             self.panel_frame.pack(fill="both", expand=True)
             self.root.attributes("-alpha", ALPHA_EXPANDED)
             border_col = COLORS["card_border"]
         else:
-            w, h = COLLAPSED_W, COLLAPSED_H
-            x = (self.screen_w - w - 4) if self.side == "right" else 4
+            self.anchor_x, self.anchor_y = x, y
             self.panel_frame.pack_forget()
             self.strip_frame.pack(fill="both", expand=True)
             self._draw_strip_canvas()
             self.root.attributes("-alpha", ALPHA_COLLAPSED)
             border_col = COLORS["border"]
-        self.root.geometry(f"{w}x{h}+{x}+{self.y_pos}")
+        self.root.geometry(f"{w}x{h}+{x}+{y}")
         self.root.update_idletasks()
         try:
             hwnd, _ = _get_toplevel_hwnd(self.root)
             ctypes.windll.user32.SetWindowPos(
-                hwnd, HWND_TOPMOST, int(x), int(self.y_pos), int(w), int(h), SWP_NOACTIVATE
+                hwnd, HWND_TOPMOST, int(x), int(y), int(w), int(h), SWP_NOACTIVATE
             )
             _apply_dwm_round_style(self.root, corner_pref=DWMWCP_ROUND, border_color=border_col)
         except Exception:
             pass
 
     def _bind_strip_recursive(self, widget) -> None:
-        widget.bind("<Enter>", self._on_enter)
         widget.bind("<ButtonPress-1>", self._on_strip_press)
         widget.bind("<B1-Motion>", self._on_strip_drag)
         widget.bind("<ButtonRelease-1>", self._on_strip_release)
@@ -766,76 +816,110 @@ class FloatingDock:
             self._bind_strip_recursive(child)
 
     def _bind_events(self) -> None:
-        self.root.bind("<Enter>", self._on_enter)
-        self.root.bind("<Leave>", self._on_leave)
+        for drag_w in (self.hdr_frame, self.hdr_dot, self.hdr_title):
+            drag_w.bind("<ButtonPress-1>", self._on_panel_press)
+            drag_w.bind("<B1-Motion>", self._on_panel_drag)
+            drag_w.bind("<ButtonRelease-1>", self._on_panel_release)
+        self.root.bind("<FocusOut>", self._on_panel_focus_out)
+        self.root.bind("<Escape>", lambda _e: self._collapse())
         self.root.bind("<Button-3>", self._show_menu)
         self.root.bind_all("<Button-3>", self._on_global_right_click)
         self._bind_strip_recursive(self.strip_frame)
 
     def _on_strip_press(self, event) -> None:
+        self._drag_start_x = event.x_root
         self._drag_start_y = event.y_root
-        self._drag_orig_y = self.y_pos
+        self._drag_orig_x = self.anchor_x
+        self._drag_orig_y = self.anchor_y
         self._dragging = False
 
     def _on_strip_drag(self, event) -> None:
+        dx = event.x_root - self._drag_start_x
         dy = event.y_root - self._drag_start_y
-        if abs(dy) > 4:
+        if abs(dx) > 4 or abs(dy) > 4 or self._dragging:
             self._dragging = True
-            self.y_pos = max(40, min(self._drag_orig_y + dy, self.screen_h - self._expanded_h - 40))
-            w = COLLAPSED_W if not self.expanded else EXPANDED_W
-            x = (self.screen_w - w - 4) if self.side == "right" else 4
-            self.root.geometry(f"+{x}+{self.y_pos}")
+            nx = max(4, min(self._drag_orig_x + dx, max(4, self.screen_w - COLLAPSED_W - 4)))
+            ny = max(4, min(self._drag_orig_y + dy, max(4, self.screen_h - COLLAPSED_H - 4)))
+            self.anchor_x = int(nx)
+            self.anchor_y = int(ny)
+            self.root.geometry(f"{COLLAPSED_W}x{COLLAPSED_H}+{self.anchor_x}+{self.anchor_y}")
 
     def _on_strip_release(self, _event) -> None:
-        if not self._dragging and not self.expanded:
+        if self._dragging:
+            self.side = "right" if (self.anchor_x + COLLAPSED_W / 2.0) >= (self.screen_w / 2.0) else "left"
+            self._save_dock_pos()
+        elif not self.expanded:
             self._expand()
         self._dragging = False
 
-    def _on_enter(self, _e=None) -> None:
-        if self._collapse_job:
-            self.root.after_cancel(self._collapse_job)
-            self._collapse_job = None
+    def _on_panel_press(self, event) -> None:
+        self._drag_start_x = event.x_root
+        self._drag_start_y = event.y_root
+        self._drag_orig_x = self.root.winfo_x()
+        self._drag_orig_y = self.root.winfo_y()
+        self._panel_dragging = False
+
+    def _on_panel_drag(self, event) -> None:
+        dx = event.x_root - self._drag_start_x
+        dy = event.y_root - self._drag_start_y
+        if abs(dx) > 3 or abs(dy) > 3 or self._panel_dragging:
+            self._panel_dragging = True
+            nx = max(6, min(self._drag_orig_x + dx, max(6, self.screen_w - EXPANDED_W - 6)))
+            ny = max(6, min(self._drag_orig_y + dy, max(6, self.screen_h - self._expanded_h - 6)))
+            self._panel_pos = (int(nx), int(ny))
+            self.root.geometry(f"{EXPANDED_W}x{self._expanded_h}+{int(nx)}+{int(ny)}")
+
+    def _on_panel_release(self, _event) -> None:
+        if self._panel_dragging:
+            nx, ny = self._panel_pos
+            self.side = "right" if (nx + EXPANDED_W / 2.0) >= (self.screen_w / 2.0) else "left"
+            raw_ax = (nx + EXPANDED_W - COLLAPSED_W) if self.side == "right" else nx
+            self.anchor_x = max(4, min(int(raw_ax), max(4, self.screen_w - COLLAPSED_W - 4)))
+            self.anchor_y = max(4, min(int(ny), max(4, self.screen_h - COLLAPSED_H - 4)))
+            self._save_dock_pos()
+        self._panel_dragging = False
+
+    def _focus_panel_safely(self) -> None:
         if not self.expanded:
-            self._expand()
-
-    def _on_leave(self, _e=None) -> None:
-        if self.pinned or self._dialog_open or self._menu_open or not self.expanded:
             return
-        if self._collapse_job:
-            self.root.after_cancel(self._collapse_job)
-        self._collapse_job = self.root.after(450, self._check_pointer_and_collapse)
-
-    def _pointer_in_dock(self, pad: int = 2) -> bool:
         try:
-            px, py = self.root.winfo_pointerxy()
-            rx = self.root.winfo_rootx() - pad
-            ry = self.root.winfo_rooty() - pad
-            rw = self.root.winfo_width() + pad * 2
-            rh = self.root.winfo_height() + pad * 2
-            return rx <= px <= rx + rw and ry <= py <= ry + rh
+            self.root.focus_force()
         except Exception:
-            return False
+            pass
 
-    def _pointer_watch_tick(self) -> None:
-        if not self.expanded and not self._dragging and self._pointer_in_dock(pad=4):
-            self._expand()
-        self.root.after(220, self._pointer_watch_tick)
+    def _on_panel_focus_out(self, _e=None) -> None:
+        def _chk() -> None:
+            if (
+                not self.expanded
+                or self.pinned
+                or self._dialog_open
+                or self._menu_open
+                or self._panel_dragging
+            ):
+                return
+            if (time.monotonic() - self._expand_ts) <= 0.3:
+                return
+            try:
+                focused = self.root.focus_get()
+                if focused is not None and focused.winfo_toplevel() == self.root:
+                    return
+            except Exception:
+                pass
+            self._collapse()
 
-    def _auto_collapse_after_boot(self) -> None:
-        if not self.pinned and not self._dialog_open and not self._menu_open and self.expanded and not self._pointer_in_dock(pad=4):
-            self._apply_geometry(expanded=False)
-
-    def _check_pointer_and_collapse(self) -> None:
-        self._collapse_job = None
-        if self.pinned or self._dialog_open or self._menu_open or not self.expanded:
-            return
-        if self._pointer_in_dock(pad=4):
-            self._collapse_job = self.root.after(450, self._check_pointer_and_collapse)
-            return
-        self._apply_geometry(expanded=False)
+        try:
+            self.root.after(90, _chk)
+        except Exception:
+            pass
 
     def _expand(self) -> None:
+        self._expand_ts = time.monotonic()
         self._apply_geometry(expanded=True)
+        self.root.after(20, self._focus_panel_safely)
+
+    def _collapse(self) -> None:
+        if self.expanded:
+            self._apply_geometry(expanded=False)
 
     def _on_global_right_click(self, event) -> str | None:
         try:
@@ -855,16 +939,9 @@ class FloatingDock:
             except Exception:
                 pass
             self._popup_menu = None
-        if self.expanded and not self.pinned and not self._dialog_open and not self._pointer_in_dock(pad=4):
-            if self._collapse_job:
-                self.root.after_cancel(self._collapse_job)
-            self._collapse_job = self.root.after(450, self._check_pointer_and_collapse)
 
     def _show_menu(self, event) -> None:
         self._close_popup_menu()
-        if self._collapse_job:
-            self.root.after_cancel(self._collapse_job)
-            self._collapse_job = None
         self._menu_open = True
 
         menu_win = tk.Toplevel(self.root)
@@ -998,6 +1075,8 @@ class FloatingDock:
 
     def toggle_side(self) -> None:
         self.side = "left" if self.side == "right" else "right"
+        self.anchor_x = (self.screen_w - COLLAPSED_W - 4) if self.side == "right" else 4
+        self._save_dock_pos()
         self._apply_geometry(expanded=self.expanded)
 
     def open_dashboard(self) -> None:

@@ -533,34 +533,40 @@ class TestConfigManagerCrudAndGuard(unittest.TestCase):
         self.assertTrue((self.rt_dir / ch_id / "config.yaml.bak").is_file())
 
     def test_floating_dock_menu_blocks_topmost_and_collapse(self):
+        import time
         from src.floating_dock import FloatingDock
 
         dock = FloatingDock.__new__(FloatingDock)
         dock._menu_open = True
         dock._dialog_open = False
+        dock._panel_dragging = False
         dock.pinned = False
         dock.expanded = True
-        dock._collapse_job = None
+        dock._expand_ts = time.monotonic() - 1.0
 
         called = {"topmost": 0, "geom": 0, "after": []}
         dock._ensure_topmost = lambda: called.__setitem__("topmost", called["topmost"] + 1)
         dock._apply_geometry = lambda expanded=False: called.__setitem__("geom", called["geom"] + 1)
-        dock._pointer_in_dock = lambda pad=4: False
 
         class _DummyRoot:
             def after(self, ms, fn):
                 called["after"].append(ms)
+                if ms < 500:
+                    fn()
                 return "job1"
+
+            def focus_get(self):
+                return None
 
         dock.root = _DummyRoot()
         dock._topmost_tick()
-        dock._check_pointer_and_collapse()
+        dock._on_panel_focus_out()
         self.assertEqual(called["topmost"], 0)
         self.assertEqual(called["geom"], 0)
 
         dock._menu_open = False
         dock._topmost_tick()
-        dock._check_pointer_and_collapse()
+        dock._on_panel_focus_out()
         self.assertEqual(called["topmost"], 1)
         self.assertEqual(called["geom"], 1)
 
