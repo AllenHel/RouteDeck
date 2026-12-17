@@ -90,7 +90,7 @@ def _enable_dpi_awareness() -> None:
             pass
 
 
-def _acquire_single_instance_mutex(name: str = "Global\\AryProxyMaxDock") -> bool:
+def _acquire_single_instance_mutex(name: str = "Global\\RouteDeckDock") -> bool:
     global _MUTEX_HANDLE
     try:
         handle = ctypes.windll.kernel32.CreateMutexW(None, False, name)
@@ -520,7 +520,7 @@ class FloatingDock:
         )
         self.hdr_dot.pack(side="left")
         self.hdr_title = tk.Label(
-            hdr, text="ary-ProxyMax", bg=COLORS["bg"], fg=COLORS["text"],
+            hdr, text="RouteDeck", bg=COLORS["bg"], fg=COLORS["text"],
             font=("Microsoft YaHei UI", 10, "bold"), cursor="fleur",
         )
         self.hdr_title.pack(side="left", padx=(4, 0))
@@ -663,7 +663,10 @@ class FloatingDock:
     def _rebuild_dynamic_cards(self, data: dict) -> None:
         """按服务下发的受控通道与 Chrome 页面动态构建圆角卡片与按钮。"""
         channels = data.get("channels") or {}
-        accounts = [a for a in (data.get("accounts") or []) if a.get("kind") == "chrome"]
+        accounts = [
+            a for a in (data.get("accounts") or [])
+            if a.get("kind") == "chrome" or (a.get("kind") == "app" and a.get("executable_path"))
+        ]
         bound_unmanaged = {a.get("channel") for a in accounts if a.get("channel")}
         visible_cids = [
             cid for cid, c in channels.items()

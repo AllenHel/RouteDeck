@@ -1,4 +1,4 @@
-# AI Agent 自动配置指南（ary-ProxyMax · Windows & macOS 双平台）
+# AI Agent 自动配置指南（RouteDeck · Windows & macOS 双平台）
 
 > 本文档专供用户的 AI 编程助手（Antigravity / Cursor / Claude / DeepSeek / Windsurf 等）阅读并执行。
 > **核心原则：零风控接管现有登录态、严锁出口 IP、绝不修改系统默认代理或删改浏览器 Cookie。**

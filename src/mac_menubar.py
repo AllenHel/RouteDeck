@@ -20,7 +20,7 @@ def format_menubar_summary(status_data: dict) -> dict:
     """将 /api/status 响应格式化为苹果顶部菜单栏标题、通道状态行与账号快捷列表。"""
     if not status_data or not isinstance(status_data, dict):
         return {
-            "title": "⚪ PM",
+            "title": "⚪ RD",
             "overall_status": "unknown",
             "channels": [],
             "accounts": [],
@@ -28,9 +28,9 @@ def format_menubar_summary(status_data: dict) -> dict:
 
     overall = str(status_data.get("overall") or status_data.get("overall_status") or "unknown")
     title_map = {
-        "ok": "🟢 PM",
-        "warning": "🟡 PM",
-        "alert": "🔴 PM",
+        "ok": "🟢 RD",
+        "warning": "🟡 RD",
+        "alert": "🔴 RD",
     }
 
     channels_out: list[dict] = []
@@ -59,17 +59,22 @@ def format_menubar_summary(status_data: dict) -> dict:
 
     if any_killed:
         overall = "alert"
-    title = title_map.get(overall, "⚪ PM")
+    title = title_map.get(overall, "⚪ RD")
 
     accounts_out: list[dict] = []
     for acc in status_data.get("accounts") or []:
-        if not isinstance(acc, dict) or acc.get("kind") != "chrome":
+        if not isinstance(acc, dict):
+            continue
+        kind = acc.get("kind", "chrome")
+        if kind != "chrome" and not (kind == "app" and acc.get("executable_path")):
             continue
         running = bool(acc.get("running"))
         flag = acc.get("flag") or "🌐"
         name = acc.get("name") or acc.get("id")
         region = acc.get("region") or ""
         state_lbl = "切换" if running else "打开"
+        if acc.get("app_proxy_state") in ("unsafe_external", "port_mismatch"):
+            state_lbl = "需先关闭旧窗"
         accounts_out.append({
             "id": acc.get("id"),
             "name": name,
@@ -352,9 +357,9 @@ def main() -> None:
 
     import rumps  # type: ignore
 
-    class ProxyMaxMenuBarApp(rumps.App):
+    class RouteDeckMenuBarApp(rumps.App):
         def __init__(self) -> None:
-            super().__init__("⚪ PM", quit_button=None)
+            super().__init__("⚪ RD", quit_button=None)
             self._lock = threading.Lock()
             self._status_data: dict = {}
             self._fg_data: dict = {}
@@ -484,9 +489,9 @@ def main() -> None:
                 try:
                     res = _http_post(f"/api/window/{acc_id}/open")
                     if not res.get("ok"):
-                        rumps.notification("ary-ProxyMax", "打开窗口提示", str(res.get("error") or "操作失败"))
+                        rumps.notification("RouteDeck", "打开窗口提示", str(res.get("error") or "操作失败"))
                 except Exception as exc:
-                    rumps.notification("ary-ProxyMax", "打开窗口失败", str(exc))
+                    rumps.notification("RouteDeck", "打开窗口失败", str(exc))
 
             self._run_async(_do)
 
@@ -495,9 +500,9 @@ def main() -> None:
                 try:
                     res = _http_post("/api/windows/separate")
                     if not res.get("ok"):
-                        rumps.notification("ary-ProxyMax", "分屏提示", str(res.get("error") or "分屏失败"))
+                        rumps.notification("RouteDeck", "分屏提示", str(res.get("error") or "分屏失败"))
                 except Exception as exc:
-                    rumps.notification("ary-ProxyMax", "分屏失败", str(exc))
+                    rumps.notification("RouteDeck", "分屏失败", str(exc))
 
             self._run_async(_do)
 
@@ -529,21 +534,21 @@ def main() -> None:
                     with self._lock:
                         self._status_data = st
                     if res.get("error"):
-                        rumps.notification("ary-ProxyMax", "检查更新提示", str(res["error"]))
+                        rumps.notification("RouteDeck", "检查更新提示", str(res["error"]))
                     elif res.get("has_update"):
                         rumps.notification(
-                            "ary-ProxyMax",
+                            "RouteDeck",
                             "发现新版本",
                             f"最新版本 v{res.get('latest_version')} 已发布，请从菜单前往更新",
                         )
                     else:
                         rumps.notification(
-                            "ary-ProxyMax",
+                            "RouteDeck",
                             "版本检查",
                             f"当前已是最新版本（v{res.get('current_version', '')}）",
                         )
                 except Exception as exc:
-                    rumps.notification("ary-ProxyMax", "检查更新失败", str(exc))
+                    rumps.notification("RouteDeck", "检查更新失败", str(exc))
 
             self._run_async(_do)
 
@@ -558,7 +563,7 @@ def main() -> None:
             self._banner.hide()
             rumps.quit_application()
 
-    ProxyMaxMenuBarApp().run()
+    RouteDeckMenuBarApp().run()
 
 
 if __name__ == "__main__":

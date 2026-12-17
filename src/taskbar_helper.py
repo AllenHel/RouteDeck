@@ -125,7 +125,7 @@ def build_icon_specs(accounts: list[dict] = ACCOUNTS) -> dict[str, dict]:
         bg, border = _FALLBACK_PALETTE[idx % len(_FALLBACK_PALETTE)]
         short_id = aid.replace("acc_", "").upper()
         specs[aid] = {
-            "aumid": f"AryProxyMax.Chrome.{aid}",
+            "aumid": f"RouteDeck.Chrome.{aid}",
             "title": f"{acc.get('name', aid)} ({acc.get('region', '')})",
             "bg": acc.get("taskbar_color") or bg,
             "border": acc.get("taskbar_border") or border,

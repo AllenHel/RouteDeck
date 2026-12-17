@@ -46,4 +46,4 @@ for line in out.splitlines():
 PY
 fi
 
-echo "已安全停止 ary-ProxyMax 托管后台、菜单栏及受控代理端口（未影响日常代理与已开浏览器窗口）。"
+echo "已安全停止 RouteDeck 托管后台、菜单栏及受控代理端口（未影响日常代理与已开浏览器窗口）。"

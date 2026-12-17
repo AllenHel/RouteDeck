@@ -8,10 +8,11 @@ if sys.platform == "win32":
     from ctypes import wintypes
     import json
     import os
+    from pathlib import Path
     import re
     import subprocess
     import time
-    from typing import Optional
+    from typing import Callable, Optional
     import winreg
 
     from . import taskbar_helper
@@ -21,6 +22,12 @@ if sys.platform == "win32":
         DEFAULT_CHROME_USER_DATA,
         HEALTH_CHECK_CFG,
         append_log,
+        build_app_launch_args,
+        build_app_proxy_env,
+        clear_managed_app_record,
+        evaluate_managed_app_state,
+        load_managed_app_records,
+        save_managed_app_record,
     )
     from .guard_engine import is_port_listening
 
@@ -28,6 +35,7 @@ if sys.platform == "win32":
     _kernel32 = ctypes.windll.kernel32
 
     _CMDLINE_CACHE: dict[int, str] = {}
+    _PROC_CTIME_CACHE: dict[int, float] = {}
     _HWND_ACCOUNT_MAP: dict[int, str] = {}
 
     TH32CS_SNAPPROCESS = 0x00000002
@@ -87,18 +95,21 @@ if sys.platform == "win32":
         return targets
 
 
-    def _refresh_cmdline_cache(chrome_pids: set[int]) -> dict[int, str]:
-        """仅对新出现的 chrome.exe PID 批量查询一次命令行，避免高频轮询开销。"""
-        for pid in [p for p in _CMDLINE_CACHE if p not in chrome_pids]:
+    def _refresh_cmdline_cache(target_pids: set[int]) -> dict[int, str]:
+        """仅对新出现的目标 PID 批量查询一次命令行与创建时间，避免高频轮询开销。"""
+        for pid in [p for p in _CMDLINE_CACHE if p not in target_pids]:
             _CMDLINE_CACHE.pop(pid, None)
+            _PROC_CTIME_CACHE.pop(pid, None)
 
-        missing = sorted(pid for pid in chrome_pids if pid not in _CMDLINE_CACHE)
+        missing = sorted(pid for pid in target_pids if pid not in _CMDLINE_CACHE)
         if missing:
             pid_list = ",".join(str(p) for p in missing)
             ps_cmd = (
-                "Get-CimInstance Win32_Process -Filter \"Name='chrome.exe'\" | "
+                "Get-CimInstance Win32_Process | "
                 f"Where-Object {{ $_.ProcessId -in @({pid_list}) }} | "
-                "Select-Object ProcessId, CommandLine | ConvertTo-Json -Compress"
+                "Select-Object ProcessId, CommandLine, "
+                "@{n='CreateTs';e={ if ($_.CreationDate) { ([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds() / 1000.0 } else { 0 } }} | "
+                "ConvertTo-Json -Compress"
             )
             try:
                 creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
@@ -115,11 +126,16 @@ if sys.platform == "win32":
                     for item in parsed or []:
                         pid = int(item.get("ProcessId", 0))
                         _CMDLINE_CACHE[pid] = str(item.get("CommandLine") or "")
+                        try:
+                            _PROC_CTIME_CACHE[pid] = float(item.get("CreateTs") or 0.0)
+                        except (TypeError, ValueError):
+                            _PROC_CTIME_CACHE[pid] = 0.0
             except Exception:
                 pass
             for pid in missing:
                 _CMDLINE_CACHE.setdefault(pid, "")
-        return {pid: _CMDLINE_CACHE.get(pid, "") for pid in chrome_pids}
+                _PROC_CTIME_CACHE.setdefault(pid, 0.0)
+        return {pid: _CMDLINE_CACHE.get(pid, "") for pid in target_pids}
 
 
     def _enum_visible_windows(filter_pids: set[int]) -> list[dict]:
@@ -225,8 +241,13 @@ if sys.platform == "win32":
     def _match_windows_to_accounts() -> tuple[dict[str, dict], dict]:
         pids_map = _snapshot_target_pids()
         chrome_pids = pids_map.get("chrome.exe", set())
-        cmdlines = _refresh_cmdline_cache(chrome_pids)
-        classified = _classify_chrome_pids(cmdlines)
+        managed_app_pids: set[int] = set()
+        for acc in ACCOUNTS:
+            if acc.get("kind") == "app" and acc.get("executable_path") and acc.get("proxy_inject"):
+                exe_key = str(acc.get("process_name") or "").lower()
+                managed_app_pids |= pids_map.get(exe_key, set())
+        cmdlines = _refresh_cmdline_cache(chrome_pids | managed_app_pids)
+        classified = _classify_chrome_pids({pid: cmdlines.get(pid, "") for pid in chrome_pids})
 
         all_main_pids = set(classified["unsafe_default_pids"])
         for pset in classified["isolated_pids"].values():
@@ -293,13 +314,29 @@ if sys.platform == "win32":
                 pset = pids_map.get(exe_key, set())
                 wins_by_acc[acc["id"]] = [w for w in visible if w["pid"] in pset]
 
+        managed_records = load_managed_app_records()
         mapping: dict[str, dict] = {}
         for acc in ACCOUNTS:
             aid = acc["id"]
             wins = wins_by_acc.get(aid, [])
+            app_proxy_state = ""
+            app_proxy_warning = ""
             if acc.get("kind") == "app":
                 exe_key = str(acc.get("process_name") or "").lower()
-                running = bool(pids_map.get(exe_key))
+                pset = pids_map.get(exe_key, set())
+                running = bool(pset)
+                rec = managed_records.get(aid)
+                app_proxy_state, app_proxy_warning = evaluate_managed_app_state(
+                    acc, pset, cmdlines, rec, _PROC_CTIME_CACHE
+                )
+                if app_proxy_state == "managed_ok" and rec and pset:
+                    existing_pids = {int(x) for x in (rec.get("tracked_pids") or []) if str(x).isdigit()}
+                    if not pset.issubset(existing_pids):
+                        rec_updated = dict(rec)
+                        rec_updated["tracked_pids"] = sorted(existing_pids | pset)
+                        save_managed_app_record(aid, rec_updated)
+                elif not running and rec and (time.time() - float(rec.get("launched_at") or 0.0) > 3.0):
+                    clear_managed_app_record(aid)
             elif acc.get("user_data_dir"):
                 running = bool(classified["isolated_pids"].get(aid)) or bool(wins)
             else:
@@ -328,6 +365,11 @@ if sys.platform == "win32":
                 "taskbar_num": acc.get("taskbar_num", ""),
                 "taskbar_sub": acc.get("taskbar_sub", ""),
                 "process_name": acc.get("process_name", ""),
+                "executable_path": acc.get("executable_path") or "",
+                "app_args": acc.get("app_args") or [],
+                "proxy_inject": bool(acc.get("proxy_inject")),
+                "app_proxy_state": app_proxy_state,
+                "app_proxy_warning": app_proxy_warning,
                 "running": running,
                 "window_count": len(wins),
                 "hwnd": wins[0]["hwnd"] if wins else None,
@@ -351,7 +393,134 @@ if sys.platform == "win32":
         return [mapping[acc["id"]] for acc in ACCOUNTS]
 
 
-    def launch_or_focus(acc_id: str, channel_snapshot: Optional[dict] = None) -> dict:
+    def _launch_desktop_app(
+        acc: dict,
+        cur: dict,
+        channel_snapshot: Optional[dict] = None,
+        port_check_fn: Callable[[int], bool] = is_port_listening,
+        popen_fn: Callable = subprocess.Popen,
+        records_file: Optional[Path] = None,
+    ) -> dict:
+        acc_id = acc["id"]
+        exec_str = str(acc.get("executable_path") or "").strip()
+        proxy_inject = bool(acc.get("proxy_inject")) and bool(exec_str)
+        port = int(acc.get("port") or 0)
+
+        if proxy_inject:
+            if not port_check_fn(port):
+                return {
+                    "ok": False,
+                    "error": f"{acc.get('region', '')}代理端口 {port} 未运行，为防裸连已阻止启动 {acc['name']}",
+                }
+            if channel_snapshot:
+                ch_snap = channel_snapshot.get(acc.get("channel", ""), {})
+                if ch_snap.get("killed"):
+                    return {
+                        "ok": False,
+                        "error": f"{acc.get('region', '')}通道已熔断断流，请先在总控台恢复通道",
+                    }
+                if ch_snap.get("status") in ("alert", "ip_drift"):
+                    return {
+                        "ok": False,
+                        "error": f"{acc.get('region', '')}通道当前处于异常告警状态（{ch_snap.get('message')}），请先处理后再启动",
+                    }
+            if cur.get("running"):
+                if cur.get("app_proxy_state") in ("unsafe_external", "port_mismatch"):
+                    return {
+                        "ok": False,
+                        "error": cur.get("app_proxy_warning")
+                        or f"检测到「{acc['name']}」未通过当前安全通道运行，为防裸连已拦截，请先关闭旧窗口再由总控台启动",
+                    }
+                if cur.get("hwnd"):
+                    _focus_hwnd(cur["hwnd"])
+                    return {"ok": True, "action": "focused", "message": f"已将 {acc['name']} 切到最前"}
+                return {"ok": True, "action": "focused", "message": f"{acc['name']} 已在后台通过安全通道运行"}
+        else:
+            if cur.get("hwnd"):
+                _focus_hwnd(cur["hwnd"])
+                return {"ok": True, "action": "focused", "message": f"已将 {acc['name']} 切到最前"}
+            if not exec_str:
+                return {"ok": False, "error": f"{acc['name']}当前未运行，请手动启动"}
+
+        if exec_str.lower().endswith(".lnk"):
+            from . import config_manager
+
+            res = config_manager.resolve_desktop_app_path(exec_str, platform_name="windows")
+            if not res.get("ok"):
+                return {"ok": False, "error": str(res.get("error") or "无法解析快捷方式")}
+            exec_str = str(res.get("executable_path") or "")
+
+        exec_path = Path(exec_str)
+        if not exec_path.exists():
+            return {"ok": False, "error": f"未找到软件程序文件：{exec_path}"}
+
+        creationflags = (
+            getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
+            | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+        )
+        launch_args = build_app_launch_args(
+            exec_path,
+            port,
+            extra_args=acc.get("app_args") or [],
+            proxy_inject=proxy_inject,
+        )
+        launch_env = build_app_proxy_env(port, acc_id) if proxy_inject else None
+        try:
+            proc = popen_fn(
+                [str(exec_path), *launch_args],
+                cwd=str(exec_path.parent),
+                env=launch_env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=creationflags,
+            )
+        except Exception as exc:
+            return {"ok": False, "error": f"启动软件失败：{exc}"}
+
+        root_pid = int(getattr(proc, "pid", 0) or 0)
+        launched_at = time.time()
+        tracked: set[int] = {root_pid} if root_pid > 0 else set()
+        if popen_fn is subprocess.Popen:
+            time.sleep(0.6)
+            exe_key = str(acc.get("process_name") or exec_path.name).lower()
+            tracked |= _snapshot_target_pids().get(exe_key, set())
+            mapping_after, _ = _match_windows_to_accounts()
+            hwnd_after = mapping_after.get(acc_id, {}).get("hwnd")
+            if hwnd_after:
+                _focus_hwnd(hwnd_after)
+
+        if proxy_inject:
+            save_managed_app_record(
+                acc_id,
+                {
+                    "port": port,
+                    "channel": acc.get("channel", ""),
+                    "process_name": acc.get("process_name", exec_path.name),
+                    "executable_path": str(exec_path),
+                    "root_pid": root_pid,
+                    "tracked_pids": sorted(tracked),
+                    "launched_at": launched_at,
+                },
+                records_file=records_file,
+            )
+            append_log(f"已通过安全通道 {port} 启动桌面软件 {acc['name']}")
+            return {
+                "ok": True,
+                "action": "launched",
+                "message": f"已通过 {acc.get('region', '')}（端口 {port}）安全启动 {acc['name']}",
+            }
+
+        return {"ok": True, "action": "launched", "message": f"已启动 {acc['name']}"}
+
+
+    def launch_or_focus(
+        acc_id: str,
+        channel_snapshot: Optional[dict] = None,
+        port_check_fn: Callable[[int], bool] = is_port_listening,
+        popen_fn: Callable = subprocess.Popen,
+        records_file: Optional[Path] = None,
+    ) -> dict:
         """安全拉起或聚焦指定账号窗口；绝不允许在通道离线或串线风险下启动。"""
         acc = next((a for a in ACCOUNTS if a["id"] == acc_id), None)
         if not acc:
@@ -361,13 +530,17 @@ if sys.platform == "win32":
         cur = mapping.get(acc_id, {})
 
         if acc.get("kind") == "app":
-            if cur.get("hwnd"):
-                _focus_hwnd(cur["hwnd"])
-                return {"ok": True, "action": "focused", "message": f"已将 {acc['name']} 切到最前"}
-            return {"ok": False, "error": f"{acc['name']}当前未运行，请手动启动"}
+            return _launch_desktop_app(
+                acc,
+                cur,
+                channel_snapshot=channel_snapshot,
+                port_check_fn=port_check_fn,
+                popen_fn=popen_fn,
+                records_file=records_file,
+            )
 
         port = int(acc.get("port") or 0)
-        if not is_port_listening(port):
+        if not port_check_fn(port):
             return {
                 "ok": False,
                 "error": f"{acc.get('region', '')}代理端口 {port} 未运行，为防裸连已阻止打开窗口",
@@ -595,9 +768,23 @@ if sys.platform == "win32":
             except Exception:
                 pass
 
-        _, classified = _match_windows_to_accounts()
+        mapping, classified = _match_windows_to_accounts()
         chrome_count = sum(1 for a in ACCOUNTS if a.get("kind") == "chrome")
-        app_count = sum(1 for a in ACCOUNTS if a.get("kind") == "app")
+        managed_app_count = sum(
+            1 for a in ACCOUNTS if a.get("kind") == "app" and a.get("executable_path") and a.get("proxy_inject")
+        )
+        pin_only_count = sum(
+            1 for a in ACCOUNTS if a.get("kind") == "app" and not (a.get("executable_path") and a.get("proxy_inject"))
+        )
+        for aid, info in mapping.items():
+            if info.get("app_proxy_state") in ("unsafe_external", "port_mismatch"):
+                checks.append({
+                    "id": f"unsafe_app_{aid}",
+                    "level": "alert",
+                    "title": f"桌面软件「{info.get('name', aid)}」存在裸连或端口不一致风险",
+                    "detail": str(info.get("app_proxy_warning") or "请先关闭旧窗口再由总控台重新带代理启动。"),
+                })
+
         if classified["unsafe_default_pids"]:
             checks.append({
                 "id": "unsafe_chrome",
@@ -606,7 +793,12 @@ if sys.platform == "win32":
                 "detail": "当前有普通 Chrome 没走指定家宽端口，请关闭它以防共用目录账号串线。",
             })
         elif chrome_count > 0:
-            note = f"（另有 {app_count} 个桌面软件仅作窗口归组，不接管网络流量）" if app_count else ""
+            parts = []
+            if managed_app_count:
+                parts.append(f"{managed_app_count} 个桌面软件已启用后台代理启动")
+            if pin_only_count:
+                parts.append(f"{pin_only_count} 个桌面软件仅作窗口归组")
+            note = f"（另有 {'，'.join(parts)}）" if parts else ""
             checks.append({
                 "id": "unsafe_chrome",
                 "level": "ok",

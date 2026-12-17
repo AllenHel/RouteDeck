@@ -4,6 +4,7 @@
 import http.server
 import json
 from pathlib import Path
+import sys
 import tempfile
 import threading
 import unittest
@@ -97,7 +98,7 @@ class TestConfigManagerCrudAndGuard(unittest.TestCase):
         self.cfg_file.write_text(
             json.dumps(
                 {
-                    "app_name": "ary-ProxyMax",
+                    "app_name": "RouteDeck",
                     "panel": {"host": "127.0.0.1", "port": 7788},
                     "paths": {},
                     "channels": [],
@@ -589,7 +590,7 @@ class TestUpdater(unittest.TestCase):
             current_version="1.2.0",
             fetch_json_fn=lambda _u: {
                 "tag_name": "v1.3.0",
-                "html_url": "https://github.com/AllenHel/ary-ProxyMax/releases/tag/v1.3.0",
+                "html_url": "https://github.com/AllenHel/RouteDeck/releases/tag/v1.3.0",
                 "body": "新增功能",
             },
         )
@@ -652,7 +653,7 @@ class TestUpdater(unittest.TestCase):
                     "current_version": "1.2.0",
                     "latest_version": "1.4.0",
                     "has_update": True,
-                    "release_url": "https://github.com/AllenHel/ary-ProxyMax/releases/tag/v1.4.0",
+                    "release_url": "https://github.com/AllenHel/RouteDeck/releases/tag/v1.4.0",
                     "release_notes": "test",
                     "checked_at": "2026-12-17 11:00:00",
                     "error": "",
@@ -906,6 +907,226 @@ class TestUpdater(unittest.TestCase):
         )
         self.assertGreaterEqual(nx, 116)
         self.assertLessEqual(nx + nw, 420 - 16)
+
+    def test_desktop_app_crud_and_path_resolution(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            cfg_file = root / "config.local.json"
+            cfg_file.write_text(
+                json.dumps(
+                    {
+                        "app_name": "RouteDeck",
+                        "channels": [
+                            {"id": "us", "label": "美国家宽", "region": "美国", "port": 17894, "managed": True},
+                            {"id": "jp", "label": "日本家宽", "region": "日本", "port": 17893, "managed": True},
+                        ],
+                        "accounts": [],
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+
+            # 1. 向后兼容：只填进程名（仅切窗）
+            r_pin = config_manager.create_account(
+                {"name": "仅置顶软件", "channel": "us", "env_mode": "app", "process_name": "LegacyTool.exe"},
+                config_file=cfg_file,
+                refresh_icons=False,
+            )
+            self.assertTrue(r_pin["ok"])
+            acc_pin = r_pin["account"]
+            self.assertEqual(acc_pin["process_name"], "LegacyTool.exe")
+            self.assertNotIn("executable_path", acc_pin)
+
+            # 2. 填程序路径：自动提取进程名、默认开启 proxy_inject、解析附加参数
+            fake_exe = root / "DemoApp.exe"
+            fake_exe.write_bytes(b"MZ")
+            r_app = config_manager.create_account(
+                {
+                    "name": "托管客户端",
+                    "channel": "us",
+                    "env_mode": "app",
+                    "executable_path": f'"{fake_exe}"',
+                    "app_args": '--lang=en-US "--profile=Main Profile"',
+                },
+                config_file=cfg_file,
+                refresh_icons=False,
+            )
+            self.assertTrue(r_app["ok"])
+            acc = r_app["account"]
+            self.assertEqual(acc["process_name"], "DemoApp.exe")
+            self.assertEqual(acc["executable_path"], str(fake_exe))
+            self.assertTrue(acc["proxy_inject"])
+            self.assertEqual(acc["app_args"], ["--lang=en-US", "--profile=Main Profile"])
+
+            # 3. .lnk 快捷方式解析与 macOS .app Info.plist 解析
+            lnk_file = root / "DemoApp.lnk"
+            lnk_file.write_bytes(b"L")
+            res_lnk = config_manager.resolve_desktop_app_path(
+                str(lnk_file),
+                platform_name="windows",
+                shortcut_resolver=lambda _p: {"target": str(fake_exe), "args": "--flag=1"},
+            )
+            self.assertTrue(res_lnk["ok"])
+            self.assertTrue(res_lnk["resolved_from_shortcut"])
+            self.assertEqual(res_lnk["process_name"], "DemoApp.exe")
+            self.assertEqual(res_lnk["app_args"], ["--flag=1"])
+
+            import plistlib
+            mac_app = root / "MyClient.app"
+            (mac_app / "Contents" / "MacOS").mkdir(parents=True)
+            (mac_app / "Contents" / "MacOS" / "MyClientBin").write_bytes(b"#!/bin/sh\n")
+            with (mac_app / "Contents" / "Info.plist").open("wb") as fp:
+                plistlib.dump({"CFBundleDisplayName": "My Client", "CFBundleExecutable": "MyClientBin"}, fp)
+            res_mac = config_manager.resolve_desktop_app_path(str(mac_app), platform_name="macos")
+            self.assertTrue(res_mac["ok"])
+            self.assertEqual(res_mac["name"], "My Client")
+            self.assertEqual(res_mac["process_name"], "MyClientBin")
+
+            # 4. 更新通道后保留托管字段
+            r_upd = config_manager.update_account(
+                acc["id"],
+                {"channel": "jp"},
+                config_file=cfg_file,
+                refresh_icons=False,
+            )
+            self.assertTrue(r_upd["ok"])
+            self.assertEqual(r_upd["account"]["port"], 17893)
+            self.assertTrue(r_upd["account"]["proxy_inject"])
+
+    def test_desktop_app_proxy_helpers_and_state_evaluation(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            electron_dir = root / "electron_app"
+            electron_dir.mkdir()
+            (electron_dir / "resources.pak").write_bytes(b"pak")
+            exe_p = electron_dir / "App.exe"
+            exe_p.write_bytes(b"MZ")
+
+            env = config.build_app_proxy_env(7894, acc_id="app_test", base_env={"PATH": "/usr/bin"})
+            self.assertEqual(env["HTTP_PROXY"], "http://127.0.0.1:7894")
+            self.assertEqual(env["HTTPS_PROXY"], "http://127.0.0.1:7894")
+            self.assertEqual(env["ALL_PROXY"], "http://127.0.0.1:7894")
+            self.assertEqual(env["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"], "--proxy-server=http://127.0.0.1:7894")
+            self.assertEqual(env["ROUTEDECK_PROXY_PORT"], "7894")
+
+            self.assertTrue(config.is_chromium_like_executable(exe_p))
+            args = config.build_app_launch_args(exe_p, 7894, extra_args=["--lang=en"], proxy_inject=True)
+            self.assertEqual(args, ["--proxy-server=http://127.0.0.1:7894", "--lang=en"])
+
+            acc = {"id": "app1", "name": "TestApp", "port": 7894, "executable_path": str(exe_p), "proxy_inject": True}
+            self.assertEqual(config.evaluate_managed_app_state(acc, set(), {}, None)[0], "stopped")
+            self.assertEqual(
+                config.evaluate_managed_app_state(
+                    acc, {1001}, {1001: "App.exe"}, {"port": 7894, "tracked_pids": [1001], "launched_at": 100.0}
+                )[0],
+                "managed_ok",
+            )
+            self.assertEqual(
+                config.evaluate_managed_app_state(
+                    acc, {2002}, {2002: "App.exe"}, {"port": 7894, "tracked_pids": [1001], "launched_at": 100.0},
+                    proc_create_times={2002: 100.5},
+                )[0],
+                "managed_ok",
+            )
+            self.assertEqual(
+                config.evaluate_managed_app_state(
+                    acc, {3003}, {3003: "App.exe"}, {"port": 7893, "tracked_pids": [3003], "launched_at": 100.0}
+                )[0],
+                "port_mismatch",
+            )
+            self.assertEqual(
+                config.evaluate_managed_app_state(acc, {4004}, {4004: "App.exe"}, None)[0],
+                "unsafe_external",
+            )
+            self.assertEqual(
+                config.evaluate_managed_app_state({**acc, "proxy_inject": False}, {4004}, {}, None)[0],
+                "unmanaged",
+            )
+
+    def test_win_launch_or_focus_managed_app_strict_guard(self):
+        if sys.platform != "win32":
+            return
+        from src import window_manager
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            exe_p = root / "ElectronTool.exe"
+            exe_p.write_bytes(b"MZ")
+            (root / "resources.pak").write_bytes(b"pak")
+            rec_file = root / "managed_apps.json"
+
+            acc = {
+                "id": "app_demo",
+                "name": "测试客户端",
+                "region": "美国",
+                "channel": "us",
+                "port": 17894,
+                "kind": "app",
+                "process_name": "ElectronTool.exe",
+                "executable_path": str(exe_p),
+                "app_args": ["--demo"],
+                "proxy_inject": True,
+            }
+
+            # 1. 外部未受控运行 -> 严格拦截
+            with patch.object(window_manager, "ACCOUNTS", [acc]), patch.object(
+                window_manager,
+                "_match_windows_to_accounts",
+                return_value=(
+                    {"app_demo": {"running": True, "app_proxy_state": "unsafe_external", "app_proxy_warning": "外部手动启动，已拦截"}},
+                    {"unsafe_default_pids": set()},
+                ),
+            ):
+                r_block = window_manager.launch_or_focus(
+                    "app_demo", port_check_fn=lambda _p: True, records_file=rec_file
+                )
+                self.assertFalse(r_block["ok"])
+                self.assertIn("已拦截", r_block["error"])
+
+            # 2. 端口离线 -> 阻止启动
+            with patch.object(window_manager, "ACCOUNTS", [acc]), patch.object(
+                window_manager,
+                "_match_windows_to_accounts",
+                return_value=({"app_demo": {"running": False, "app_proxy_state": "stopped"}}, {"unsafe_default_pids": set()}),
+            ):
+                r_off = window_manager.launch_or_focus(
+                    "app_demo", port_check_fn=lambda _p: False, records_file=rec_file
+                )
+                self.assertFalse(r_off["ok"])
+                self.assertIn("防裸连", r_off["error"])
+
+            # 3. 正常带代理启动并写入托管记录
+            captured = {}
+
+            class _FakeProc:
+                pid = 54321
+
+            def _fake_popen(cmd, **kwargs):
+                captured["cmd"] = cmd
+                captured["env"] = kwargs.get("env") or {}
+                return _FakeProc()
+
+            with patch.object(window_manager, "ACCOUNTS", [acc]), patch.object(
+                window_manager,
+                "_match_windows_to_accounts",
+                return_value=({"app_demo": {"running": False, "app_proxy_state": "stopped"}}, {"unsafe_default_pids": set()}),
+            ):
+                r_ok = window_manager.launch_or_focus(
+                    "app_demo",
+                    channel_snapshot={"us": {"status": "ok", "killed": False}},
+                    port_check_fn=lambda _p: True,
+                    popen_fn=_fake_popen,
+                    records_file=rec_file,
+                )
+            self.assertTrue(r_ok["ok"])
+            self.assertEqual(captured["cmd"][0], str(exe_p))
+            self.assertIn("--proxy-server=http://127.0.0.1:17894", captured["cmd"])
+            self.assertIn("--demo", captured["cmd"])
+            self.assertEqual(captured["env"]["HTTP_PROXY"], "http://127.0.0.1:17894")
+            saved = config.load_managed_app_records(rec_file)
+            self.assertEqual(saved["app_demo"]["port"], 17894)
+            self.assertIn(54321, saved["app_demo"]["tracked_pids"])
 
 
 if __name__ == "__main__":

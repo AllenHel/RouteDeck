@@ -1,9 +1,9 @@
-﻿# ary-ProxyMax · Windows 一键自检与环境安装脚本
+﻿# RouteDeck · Windows 一键自检与环境安装脚本
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 
-Write-Host "=== ary-ProxyMax Windows 环境自检与安装 ===" -ForegroundColor Cyan
+Write-Host "=== RouteDeck Windows 环境自检与安装 ===" -ForegroundColor Cyan
 
 # 1. 检测基础 Python 3.11+
 $basePy = $null

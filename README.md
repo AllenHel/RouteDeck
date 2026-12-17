@@ -1,4 +1,4 @@
-# Ary-ProxyMax
+# RouteDeck
 
 **Windows & macOS 双平台多账号独立窗口与纯净家宽代理防关联总控台** —— 专为多区域、多账号长期稳定养号与防串线场景打造。
 
@@ -36,8 +36,8 @@
 - **macOS**：macOS 13+、Python 3.11+、Google Chrome、Clash Verge / Clash Party / Mihomo Party（或 `brew install mihomo`）
 
 ```bash
-git clone https://github.com/AllenHel/ary-ProxyMax.git
-cd ary-ProxyMax
+git clone https://github.com/AllenHel/RouteDeck.git
+cd RouteDeck
 ```
 
 #### 推荐：运行一键自检安装脚本（自动建 `.venv` 虚拟环境 + 装依赖 + 体检）
@@ -59,7 +59,7 @@ cd ary-ProxyMax
 本项目内置了跨平台只读环境侦测脚本（[detect_env.py](scripts/detect_env.py)）和完整操作协议（[AGENT_SETUP.md](AGENT_SETUP.md)）。你只需把下面这句话发给你的 AI 编程助手（Antigravity / Cursor / Claude / DeepSeek 等）：
 
 ```text
-请阅读本仓库下的 AGENT_SETUP.md，先运行 python3 scripts/detect_env.py（Windows 用 python）检查我的本机环境，然后逐一跟我确认账号、通道和锁区规则，帮我生成 config.local.json 和对应区域配置并启动 ary-ProxyMax。
+请阅读本仓库下的 AGENT_SETUP.md，先运行 python3 scripts/detect_env.py（Windows 用 python）检查我的本机环境，然后逐一跟我确认账号、通道和锁区规则，帮我生成 config.local.json 和对应区域配置并启动 RouteDeck。
 ```
 
 AI 会自动探测你的操作系统、Chrome 档案、Clash 订阅与端口占用，和你确认后零风控接管并拉起总控台与桌面快捷入口。
@@ -93,7 +93,7 @@ AI 会自动探测你的操作系统、Chrome 档案、Clash 订阅与端口占�
      ```bash
      bash scripts/open_dashboard_mac.sh
      ```
-     浏览器会自动打开 `http://127.0.0.1:7788`，屏幕右上角菜单栏同时出现状态小图标（`🟢 PM` / `🟡 PM` / `🔴 PM`）。
+     浏览器会自动打开 `http://127.0.0.1:7788`，屏幕右上角菜单栏同时出现状态小图标（`🟢 RD` / `🟡 RD` / `🔴 RD`）。
 
 ---
 
@@ -139,7 +139,7 @@ AI 会自动探测你的操作系统、Chrome 档案、Clash 订阅与端口占�
   ```
   然后重新执行对应平台启动脚本即可（你的 `config.local.json`、`runtime/`、`state.json` 均被忽略，不会被覆盖）。
 - **通过 GitHub Releases 源码压缩包（`.zip`）安装的用户**：
-  1. 从 [GitHub Releases](https://github.com/AllenHel/ary-ProxyMax/releases) 下载最新版本压缩包；
+  1. 从 [GitHub Releases](https://github.com/AllenHel/RouteDeck/releases) 下载最新版本压缩包；
   2. 解压并覆盖项目源码目录（**切勿删除或覆盖你自己的 `config.local.json`、`runtime/` 和 `state.json`**）；
   3. 如依赖有更新，补跑一遍 `scripts/install_win.ps1`（Windows）或 `bash scripts/install_mac.sh`（macOS），再重启服务。
 
@@ -153,7 +153,7 @@ AI 会自动探测你的操作系统、Chrome 档案、Clash 订阅与端口占�
 
 2. **Windows 双击后网页打不开，或悬浮条一直提示“正在连接本地总控服务”**
    - **原因**：可能是依赖未装、7788 端口被本机其他软件占用、或后台启动报错。
-   - **解决**：查看日志 `logs/server_startup.log` 里的具体报错；或在终端运行 `python -m src.server` 直看输出；并确认 `http://127.0.0.1:7788/api/health` 返回 `{"ok":true,"service":"ary-ProxyMax"}`。若 7788 被占用，可在 `config.local.json` 中修改 `panel.port`（`scripts/open_dashboard.vbs` 会自动读取新端口）。
+   - **解决**：查看日志 `logs/server_startup.log` 里的具体报错；或在终端运行 `python -m src.server` 直看输出；并确认 `http://127.0.0.1:7788/api/health` 返回 `{"ok":true,"service":"RouteDeck"}`。若 7788 被占用，可在 `config.local.json` 中修改 `panel.port`（`scripts/open_dashboard.vbs` 会自动读取新端口）。
 
 3. **总控台顶部出现红色告警“本地配置文件 config.local.json 解析失败”**
    - **原因**：手动编辑 `config.local.json` 时多写/漏写了逗号、引号或花括号。
@@ -179,9 +179,9 @@ AI 会自动探测你的操作系统、Chrome 档案、Clash 订阅与端口占�
    - **原因**：出口 IP 漂移超过策略限制，或开启「漂移自动拉闸」后系统主动停掉了该通道端口以保护账号不被污染（也可手动点「熔断断流」立即止损）。
    - **解决**：先在通道卡片核对「当前真实出口 IP」与「基准 IP」，通过「测试延迟 / 切换节点」确认是正常更换 IP 还是线路异常；若确认新 IP 安全可信，点「将当前 IP 设为锁定基准」，再点**「恢复通道」**即可重新放行。
 
-9. **为什么“绑定桌面软件”模式不接管那个软件的代理流量？**
-   - **原因**：桌面应用（如独立客户端）不像 Chrome 支持启动命令行强制代理参数，「绑定桌面软件」仅用于把窗口加入悬浮窗/菜单栏一键置顶切窗。
-   - **解决**：如需让该桌面软件走指定通道，请在该软件自身的网络设置中填写对应的本地代理端口（如 `127.0.0.1:7893`）。
+9. **“桌面软件”模式如何接管代理流量并防止裸连？**
+   - **说明**：在「新增/编辑窗口页面 → 桌面软件」中，若仅填进程名而不填程序路径，后台仅负责窗口置顶切窗；若同时填入程序路径（或直接通过「扫描本机软件」一键选定 / 粘贴快捷方式路径）并开启「由后台带当前通道代理启动」，后台会在每次启动时先校验通道端口与 IP 锁定状态，再自动注入代理环境变量与 Chromium/Electron 代理参数拉起软件。
+   - **严格防裸连**：若托管软件已在外部手动启动或此前运行在别的通道端口上，点击打开时会被拦截并提示先关闭旧窗口再由总控台重启；少数受系统沙盒限制的商店应用若不读取启动参数，仍建议配合系统级分流规则使用。
 
 10. **macOS 上「一键切窗口」「并排分屏」或「顶部彩色身份提示条」没反应**
     - **原因**：macOS 默认禁止后台脚本控制其他应用窗口，需要「辅助功能」权限。
@@ -196,7 +196,7 @@ AI 会自动探测你的操作系统、Chrome 档案、Clash 订阅与端口占�
 ## 目录结构
 
 ```text
-ary-ProxyMax/
+RouteDeck/
 ├── config.example.json               # 通用跨平台配置模板（不含任何隐私）
 ├── AGENT_SETUP.md                    # 双平台 AI Agent 自动配置协议指南
 ├── requirements.txt                  # Python 依赖（PyYAML, Pillow, macOS rumps）

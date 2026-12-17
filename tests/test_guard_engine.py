@@ -400,7 +400,7 @@ class TestResidentialAndLedger(unittest.TestCase):
             k_res = eng.kill_channel("jp")
             self.assertTrue(k_res["ok"])
             summary = format_menubar_summary(eng.get_snapshot())
-            self.assertEqual(summary["title"], "🔴 PM")
+            self.assertEqual(summary["title"], "🔴 RD")
             self.assertIn("已熔断停流", summary["channels"][0]["text"])
 
 
