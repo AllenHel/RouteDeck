@@ -191,12 +191,12 @@ class TestMacMenubarAndScripts(unittest.TestCase):
         ex, ey, ew, eh = compute_mac_drawer_frame(
             [200, 38, 1300, 860], primary_screen_h=900, expanded=True, expanded_w=260
         )
-        self.assertEqual((cw, ch), (16, 24))
-        self.assertEqual((ew, eh), (260, 24))
+        self.assertEqual((cw, ch), (14, 26))
+        self.assertEqual((ew, eh), (260, 26))
         self.assertEqual(cy, ey)
-        self.assertEqual(cy, 900 - (38 + 7) - 24)
+        self.assertEqual(cy, 900 - (38 + 7) - 26)
         self.assertEqual(cx + cw, ex + ew)
-        self.assertEqual(cx + cw, 1300 - 128)
+        self.assertEqual(cx + cw, 1300 - 132)
 
     def test_mac_shell_scripts_use_lf_and_valid_shebang(self):
         expected = [
