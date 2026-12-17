@@ -808,6 +808,93 @@ class TestUpdater(unittest.TestCase):
         self.assertTrue(privacy_audit.has_secret_leak(secret_sample))
         self.assertFalse(privacy_audit.has_secret_leak('{"token": "your_token_here_placeholder"}'))
 
+    def test_create_channel_custom_ports_and_validation(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            cfg_file = td_path / "config.local.json"
+            rt_dir = td_path / "runtime"
+            cfg_file.write_text(json.dumps({"channels": [], "accounts": []}), encoding="utf-8")
+
+            # 1. 手动指定可用 port 和 ctrl_port
+            r_ok = config_manager.create_channel(
+                {
+                    "label": "自定义端口通道",
+                    "source_type": "manual_proxy",
+                    "proxy_type": "http",
+                    "server": "198.51.100.10",
+                    "proxy_port": 8080,
+                    "port": 17921,
+                    "ctrl_port": 19121,
+                },
+                start_process=False,
+                config_file=cfg_file,
+                runtime_dir=rt_dir,
+                port_avail_fn=lambda p: p not in {17999},
+            )
+            self.assertTrue(r_ok["ok"])
+            self.assertEqual(r_ok["channel"]["port"], 17921)
+            self.assertEqual(r_ok["channel"]["ctrl_port"], 19121)
+
+            # 2. 拦截系统保留端口 / 已分配端口 / 被系统占用端口 / 代理与控制同端口
+            r_resv = config_manager.create_channel(
+                {"label": "坏端口1", "source_type": "manual_proxy", "server": "198.51.100.10", "proxy_port": 8080, "port": 7788},
+                start_process=False, config_file=cfg_file, runtime_dir=rt_dir, port_avail_fn=lambda _p: True,
+            )
+            self.assertFalse(r_resv["ok"])
+            self.assertIn("保留端口", r_resv["error"])
+
+            r_dup = config_manager.create_channel(
+                {"label": "坏端口2", "source_type": "manual_proxy", "server": "198.51.100.10", "proxy_port": 8080, "port": 17921},
+                start_process=False, config_file=cfg_file, runtime_dir=rt_dir, port_avail_fn=lambda _p: True,
+            )
+            self.assertFalse(r_dup["ok"])
+            self.assertIn("已有通道占用", r_dup["error"])
+
+            r_busy = config_manager.create_channel(
+                {"label": "坏端口3", "source_type": "manual_proxy", "server": "198.51.100.10", "proxy_port": 8080, "port": 17999},
+                start_process=False, config_file=cfg_file, runtime_dir=rt_dir, port_avail_fn=lambda p: p != 17999,
+            )
+            self.assertFalse(r_busy["ok"])
+            self.assertIn("其他程序占用", r_busy["error"])
+
+            r_same = config_manager.create_channel(
+                {"label": "坏端口4", "source_type": "manual_proxy", "server": "198.51.100.10", "proxy_port": 8080, "port": 17922, "ctrl_port": 17922},
+                start_process=False, config_file=cfg_file, runtime_dir=rt_dir, port_avail_fn=lambda _p: True,
+            )
+            self.assertFalse(r_same["ok"])
+            self.assertIn("不能相同", r_same["error"])
+
+            # 3. 留空端口自动分配
+            r_auto = config_manager.create_channel(
+                {"label": "自动端口", "source_type": "manual_proxy", "server": "198.51.100.10", "proxy_port": 8080},
+                start_process=False, config_file=cfg_file, runtime_dir=rt_dir, port_avail_fn=lambda _p: True,
+            )
+            self.assertTrue(r_auto["ok"])
+            self.assertGreaterEqual(r_auto["channel"]["port"], 7893)
+
+    def test_drawer_badge_geometry_windows_and_macos(self):
+        # Windows：贴在右上角问问 Gemini 左侧，展开时右锚点固定并向左拉开
+        win_rect = [100, 50, 1300, 850]
+        cx, cy, cw, ch = config.compute_drawer_badge_rect(
+            win_rect, expanded=False, expanded_w=260, platform_name="windows", right_reserve=238, collapsed_w=18, height=26
+        )
+        ex, ey, ew, eh = config.compute_drawer_badge_rect(
+            win_rect, expanded=True, expanded_w=260, platform_name="windows", right_reserve=238, collapsed_w=18, height=26
+        )
+        self.assertEqual((cw, ch), (18, 26))
+        self.assertEqual((ew, eh), (260, 26))
+        self.assertEqual(cy, ey)
+        # 收起与展开右边缘完全对齐（纯粹向左拉开）
+        self.assertEqual(cx + cw, ex + ew)
+        self.assertEqual(cx + cw, 1300 - 238)
+
+        # 窄窗口边界不越界到窗口左侧之外
+        nx, _ny, nw, _nh = config.compute_drawer_badge_rect(
+            [100, 50, 420, 450], expanded=True, expanded_w=300, platform_name="windows", right_reserve=238, collapsed_w=18, height=26
+        )
+        self.assertGreaterEqual(nx, 116)
+        self.assertLessEqual(nx + nw, 420 - 16)
+
 
 if __name__ == "__main__":
     unittest.main()

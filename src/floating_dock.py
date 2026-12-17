@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""屏幕边缘自动隐藏悬浮状态小条 + 顶部彩色身份铭牌（完全根据总控配置动态渲染）。"""
+"""屏幕边缘半透明圆角悬浮总控面板 + 贴近 Chrome 顶部按钮的伸缩隐藏身份竖条。"""
 
 import ctypes
 import json
@@ -11,15 +11,24 @@ import urllib.error
 import urllib.request
 import webbrowser
 
-from .config import PANEL_HOST, PANEL_PORT
+from .config import PANEL_HOST, PANEL_PORT, compute_drawer_badge_rect
 
 API_BASE = f"http://{PANEL_HOST}:{PANEL_PORT}"
 _DIRECT_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 _MUTEX_HANDLE = None
 
-COLLAPSED_W = 28
-COLLAPSED_H = 132
-EXPANDED_W = 294
+COLLAPSED_W = 30
+COLLAPSED_H = 128
+EXPANDED_W = 314
+
+ALPHA_COLLAPSED = 0.80
+ALPHA_EXPANDED = 0.90
+ALPHA_BADGE_COLLAPSED = 0.86
+ALPHA_BADGE_EXPANDED = 0.93
+
+BADGE_COLLAPSED_W = 18
+BADGE_HEIGHT = 26
+BADGE_DEFAULT_RESERVE = 238
 
 HWND_TOPMOST = -1
 SWP_NOSIZE = 0x0001
@@ -27,14 +36,14 @@ SWP_NOMOVE = 0x0002
 SWP_NOACTIVATE = 0x0010
 SWP_SHOWWINDOW = 0x0040
 GWL_EXSTYLE = -20
-WS_EX_TRANSPARENT = 0x00000020
 WS_EX_TOOLWINDOW = 0x00000080
 WS_EX_LAYERED = 0x00080000
 WS_EX_NOACTIVATE = 0x08000000
 
 COLORS = {
-    "bg": "#0f172a",
-    "card": "#182238",
+    "bg": "#0b1220",
+    "card": "#141e33",
+    "card_border": "#263652",
     "border": "#334155",
     "text": "#f1f5f9",
     "muted": "#94a3b8",
@@ -42,8 +51,12 @@ COLORS = {
     "warning": "#f59e0b",
     "alert": "#ef4444",
     "alert_dim": "#7f1d1d",
-    "btn": "#1e293b",
+    "btn": "#1c2a44",
+    "btn_hover": "#283b5f",
     "btn_primary": "#0284c7",
+    "btn_primary_hover": "#0ea5e9",
+    "btn_danger": "#3b1822",
+    "btn_danger_hover": "#5b2131",
 }
 
 
@@ -66,6 +79,184 @@ def _acquire_single_instance_mutex(name: str = "Global\\AryProxyMaxDock") -> boo
         return err != 183
     except Exception:
         return True
+
+
+def _apply_round_window_region(win: tk.Misc, width: int, height: int, radius: int) -> None:
+    """为无边框窗口应用 Win32 真圆角裁切。"""
+    if sys.platform != "win32":
+        return
+    try:
+        wid = win.winfo_id()
+        hwnd = ctypes.windll.user32.GetParent(wid) or wid
+        w = max(8, int(width))
+        h = max(8, int(height))
+        dia = max(2, min(w, h, int(radius) * 2))
+        hrgn = ctypes.windll.gdi32.CreateRoundRectRgn(0, 0, w + 1, h + 1, dia, dia)
+        if hrgn:
+            res = ctypes.windll.user32.SetWindowRgn(hwnd, hrgn, True)
+            if not res:
+                ctypes.windll.gdi32.DeleteObject(hrgn)
+    except Exception:
+        pass
+
+
+def _round_rect_points(x1: float, y1: float, x2: float, y2: float, r: float) -> list[float]:
+    r = max(0.0, min(r, (x2 - x1) / 2.0, (y2 - y1) / 2.0))
+    return [
+        x1 + r, y1,
+        x2 - r, y1,
+        x2, y1,
+        x2, y1 + r,
+        x2, y2 - r,
+        x2, y2,
+        x2 - r, y2,
+        x1 + r, y2,
+        x1, y2,
+        x1, y2 - r,
+        x1, y1 + r,
+        x1, y1,
+    ]
+
+
+class RoundButton(tk.Canvas):
+    """平滑圆角画布按钮，支持悬停高亮与动态文字/配色更新。"""
+
+    def __init__(
+        self,
+        parent: tk.Misc,
+        text: str = "",
+        command=None,
+        bg_parent: str = COLORS["bg"],
+        fill: str = COLORS["btn"],
+        hover_fill: str = COLORS["btn_hover"],
+        fg: str = COLORS["text"],
+        border: str = "",
+        radius: int = 8,
+        font=("Microsoft YaHei UI", 8, "bold"),
+        height: int = 26,
+        width: int = 72,
+    ) -> None:
+        super().__init__(
+            parent,
+            width=width,
+            height=height,
+            bg=bg_parent,
+            highlightthickness=0,
+            bd=0,
+            cursor="hand2",
+        )
+        self._text = text
+        self._command = command
+        self._fill = fill
+        self._hover_fill = hover_fill
+        self._fg = fg
+        self._border = border
+        self._radius = radius
+        self._font = font
+        self._hovered = False
+        self._pressed = False
+
+        self.bind("<Configure>", lambda _e: self._redraw())
+        self.bind("<Enter>", self._on_enter)
+        self.bind("<Leave>", self._on_leave)
+        self.bind("<ButtonPress-1>", self._on_press)
+        self.bind("<ButtonRelease-1>", self._on_release)
+        self._redraw()
+
+    def _on_enter(self, _e=None) -> None:
+        self._hovered = True
+        self._redraw()
+
+    def _on_leave(self, _e=None) -> None:
+        self._hovered = False
+        self._pressed = False
+        self._redraw()
+
+    def _on_press(self, _e=None) -> None:
+        self._pressed = True
+        self._redraw()
+
+    def _on_release(self, event=None) -> None:
+        was_pressed = self._pressed
+        self._pressed = False
+        self._redraw()
+        if was_pressed and callable(self._command):
+            w = self.winfo_width()
+            h = self.winfo_height()
+            if event is None or (0 <= event.x <= w and 0 <= event.y <= h):
+                self._command()
+
+    def configure(self, cnf=None, **kw):
+        changed = False
+        if "text" in kw:
+            self._text = str(kw.pop("text"))
+            changed = True
+        if "fg" in kw:
+            self._fg = str(kw.pop("fg"))
+            changed = True
+        if "bg" in kw:
+            self._fill = str(kw.pop("bg"))
+            changed = True
+        if "hover_bg" in kw:
+            self._hover_fill = str(kw.pop("hover_bg"))
+            changed = True
+        if "border" in kw:
+            self._border = str(kw.pop("border"))
+            changed = True
+        if kw or cnf:
+            super().configure(cnf or {}, **kw)
+        if changed:
+            self._redraw()
+
+    config = configure
+
+    def _redraw(self) -> None:
+        w = max(self.winfo_width(), int(self["width"]) if str(self["width"]).isdigit() else 20)
+        h = max(self.winfo_height(), int(self["height"]) if str(self["height"]).isdigit() else 20)
+        self.delete("all")
+        fill_col = self._hover_fill if (self._hovered or self._pressed) else self._fill
+        outline_col = self._border or fill_col
+        pts = _round_rect_points(1, 1, w - 1, h - 1, self._radius)
+        self.create_polygon(pts, smooth=True, fill=fill_col, outline=outline_col, width=1)
+        self.create_text(
+            w / 2.0,
+            h / 2.0,
+            text=self._text,
+            fill=self._fg,
+            font=self._font,
+            anchor="center",
+        )
+
+
+def _make_round_card(
+    parent: tk.Misc,
+    parent_bg: str = COLORS["bg"],
+    fill: str = COLORS["card"],
+    border: str = COLORS["card_border"],
+    radius: int = 12,
+    padx: int = 10,
+    pady: int = 7,
+) -> tuple[tk.Canvas, tk.Frame]:
+    """创建带平滑圆角底板与微边框的分区卡片容器。"""
+    canvas = tk.Canvas(parent, bg=parent_bg, highlightthickness=0, bd=0)
+    inner = tk.Frame(canvas, bg=fill)
+    win_id = canvas.create_window(padx, pady, window=inner, anchor="nw")
+
+    def _sync_layout(_evt=None) -> None:
+        inner.update_idletasks()
+        cw = max(canvas.winfo_width(), 60)
+        ih = inner.winfo_reqheight() + pady * 2
+        if int(canvas.cget("height") or 0) != ih:
+            canvas.configure(height=ih)
+        canvas.itemconfigure(win_id, width=max(20, cw - padx * 2))
+        canvas.delete("card_bg")
+        pts = _round_rect_points(1, 1, cw - 1, ih - 1, radius)
+        canvas.create_polygon(pts, smooth=True, fill=fill, outline=border, width=1, tags="card_bg")
+        canvas.tag_lower("card_bg")
+
+    inner.bind("<Configure>", _sync_layout)
+    canvas.bind("<Configure>", _sync_layout)
+    return canvas, inner
 
 
 def _http_get(path: str, timeout: float = 2.5) -> dict:
@@ -102,7 +293,7 @@ class FloatingDock:
         self.root.title("代理总控悬浮条")
         self.root.overrideredirect(True)
         self.root.attributes("-topmost", True)
-        self.root.attributes("-alpha", 0.96)
+        self.root.attributes("-alpha", ALPHA_EXPANDED)
         try:
             self.root.wm_attributes("-toolwindow", True)
         except Exception:
@@ -121,7 +312,7 @@ class FloatingDock:
         self._drag_start_y = 0
         self._drag_orig_y = 0
         self._dragging = False
-        self._badge_click_through_done = False
+        self._badge_style_done = False
         self._dialog_open = False
         self._menu_open = False
         self._has_update = False
@@ -129,14 +320,29 @@ class FloatingDock:
         self._add_dialog: tk.Toplevel | None = None
         self._popup_menu: tk.Toplevel | None = None
 
+        # 顶部贴近 Chrome「问问 Gemini」左侧的伸缩隐藏竖条状态
+        self._badge_expanded = False
+        self._badge_anim_w = BADGE_COLLAPSED_W
+        self._badge_target_w = BADGE_COLLAPSED_W
+        self._badge_full_w = 240
+        self._badge_anim_job = None
+        self._badge_collapse_job = None
+        self._badge_right_reserve = BADGE_DEFAULT_RESERVE
+        self._badge_last_rect: list[int] | None = None
+        self._badge_color = "#0369a1"
+        self._badge_text = ""
+        self._badge_drag_x = 0
+        self._badge_drag_reserve = BADGE_DEFAULT_RESERVE
+        self._badge_dragging = False
+
         self._layout_signature: tuple | None = None
         self._ch_widgets: dict[str, dict] = {}
-        self._acc_buttons: dict[str, tk.Button] = {}
-        self._expanded_h = 240
+        self._acc_buttons: dict[str, RoundButton] = {}
+        self._expanded_h = 310
 
         self.screen_w = self.root.winfo_screenwidth()
         self.screen_h = self.root.winfo_screenheight()
-        self.y_pos = int(self.screen_h * 0.28)
+        self.y_pos = int(self.screen_h * 0.26)
 
         self._build_ui()
         self._build_badge_window()
@@ -151,35 +357,24 @@ class FloatingDock:
         self.root.after(2500, self._auto_collapse_after_boot)
 
     def _build_ui(self) -> None:
-        self.strip_frame = tk.Frame(
-            self.root, bg=COLORS["bg"],
-            highlightthickness=1, highlightbackground=COLORS["ok"],
+        # 1. 收起态：圆角半透明竖条
+        self.strip_frame = tk.Frame(self.root, bg=COLORS["bg"])
+        self.strip_canvas = tk.Canvas(
+            self.strip_frame, width=COLLAPSED_W, height=COLLAPSED_H,
+            bg=COLORS["bg"], highlightthickness=0, bd=0, cursor="hand2",
         )
-        self.strip_bar = tk.Frame(self.strip_frame, bg=COLORS["ok"], width=5)
-        self.strip_bar.pack(side="left", fill="y")
+        self.strip_canvas.pack(fill="both", expand=True)
+        self._strip_accent = COLORS["ok"]
+        self._draw_strip_canvas()
 
-        self.strip_body = tk.Frame(self.strip_frame, bg=COLORS["bg"])
-        self.strip_body.pack(side="left", fill="both", expand=True)
-
-        self.strip_dot = tk.Label(
-            self.strip_body, text="●", bg=COLORS["bg"], fg=COLORS["ok"],
-            font=("Microsoft YaHei UI", 10),
-        )
-        self.strip_dot.pack(pady=(12, 4))
-
-        for ch in ("代", "理", "控"):
-            tk.Label(
-                self.strip_body, text=ch, bg=COLORS["bg"], fg=COLORS["text"],
-                font=("Microsoft YaHei UI", 9, "bold"),
-            ).pack(pady=2)
-
+        # 2. 展开态：圆角半透明玻璃感面板（全功能面板直出，免右键）
         self.panel_frame = tk.Frame(
             self.root, bg=COLORS["bg"],
-            highlightthickness=1, highlightbackground=COLORS["border"],
+            highlightthickness=1, highlightbackground=COLORS["card_border"],
         )
 
         hdr = tk.Frame(self.panel_frame, bg=COLORS["bg"])
-        hdr.pack(fill="x", padx=10, pady=(8, 4))
+        hdr.pack(fill="x", padx=11, pady=(10, 5))
         self.hdr_dot = tk.Label(
             hdr, text="●", bg=COLORS["bg"], fg=COLORS["ok"], font=("Microsoft YaHei UI", 10)
         )
@@ -189,54 +384,139 @@ class FloatingDock:
             font=("Microsoft YaHei UI", 10, "bold"),
         ).pack(side="left", padx=(4, 0))
 
-        self.btn_open_dash = tk.Button(
+        self.btn_open_dash = RoundButton(
             hdr, text="总控台", command=self.open_dashboard,
-            bg=COLORS["btn_primary"], fg="#ffffff", relief="flat", bd=0,
-            font=("Microsoft YaHei UI", 8, "bold"), padx=8, pady=2, cursor="hand2",
+            bg_parent=COLORS["bg"], fill=COLORS["btn_primary"], hover_fill=COLORS["btn_primary_hover"],
+            fg="#ffffff", radius=7, font=("Microsoft YaHei UI", 8, "bold"), width=56, height=23,
         )
         self.btn_open_dash.pack(side="right")
 
-        self.btn_pin = tk.Button(
+        self.btn_side = RoundButton(
+            hdr, text="⇄", command=self.toggle_side,
+            bg_parent=COLORS["bg"], fill=COLORS["btn"], hover_fill=COLORS["btn_hover"],
+            fg=COLORS["muted"], radius=7, font=("Microsoft YaHei UI", 9, "bold"), width=26, height=23,
+        )
+        self.btn_side.pack(side="right", padx=(0, 4))
+
+        self.btn_pin = RoundButton(
             hdr, text="📌", command=self.toggle_pin,
-            bg=COLORS["btn"], fg=COLORS["muted"], relief="flat", bd=0,
-            font=("Segoe UI Emoji", 8), padx=5, pady=2, cursor="hand2",
+            bg_parent=COLORS["bg"], fill=COLORS["btn"], hover_fill=COLORS["btn_hover"],
+            fg=COLORS["muted"], radius=7, font=("Segoe UI Emoji", 8), width=26, height=23,
         )
-        self.btn_pin.pack(side="right", padx=(0, 5))
+        self.btn_pin.pack(side="right", padx=(0, 4))
 
-        # 更新提醒横条（默认隐藏，发现新版本时展示）
-        self.update_bar = tk.Label(
-            self.panel_frame, text="", bg="#0c4a6e", fg="#bae6fd",
-            font=("Microsoft YaHei UI", 8, "bold"), anchor="w", padx=10, pady=4, cursor="hand2",
+        # 更新提醒圆角横条（默认隐藏）
+        self.update_bar = RoundButton(
+            self.panel_frame, text="", command=lambda: webbrowser.open(self._update_url),
+            bg_parent=COLORS["bg"], fill="#0c4a6e", hover_fill="#0369a1",
+            fg="#bae6fd", border="#38bdf8", radius=8, font=("Microsoft YaHei UI", 8, "bold"),
+            width=292, height=24,
         )
-        self.update_bar.bind("<Button-1>", lambda _e: webbrowser.open(self._update_url))
 
-        # 动态受控通道与账号按钮容器
+        # 动态受控通道与账号卡片区
         self.cards_container = tk.Frame(self.panel_frame, bg=COLORS["bg"])
         self.cards_container.pack(fill="x")
 
+        # 主快捷操作行（圆角按钮）
         quick_row = tk.Frame(self.panel_frame, bg=COLORS["bg"])
-        quick_row.pack(fill="x", padx=10, pady=(4, 2))
-        self.btn_add_page = tk.Button(
+        quick_row.pack(fill="x", padx=10, pady=(5, 4))
+        quick_row.columnconfigure(0, weight=1)
+        quick_row.columnconfigure(1, weight=1)
+        self.btn_add_page = RoundButton(
             quick_row, text="＋ 新增页面", command=self.open_add_page_dialog,
-            bg=COLORS["btn_primary"], fg="#ffffff", relief="flat", bd=0,
-            font=("Microsoft YaHei UI", 8, "bold"), padx=8, pady=3, cursor="hand2",
+            bg_parent=COLORS["bg"], fill=COLORS["btn_primary"], hover_fill=COLORS["btn_primary_hover"],
+            fg="#ffffff", radius=9, font=("Microsoft YaHei UI", 8, "bold"), width=140, height=27,
         )
-        self.btn_add_page.pack(side="left", fill="x", expand=True, padx=(0, 4))
-        self.btn_sep = tk.Button(
-            quick_row, text="分开窗口", command=self.separate_windows,
-            bg="#1e293b", fg="#7dd3fc", relief="flat", bd=0,
-            font=("Microsoft YaHei UI", 8, "bold"), padx=8, pady=3, cursor="hand2",
+        self.btn_add_page.grid(row=0, column=0, sticky="ew", padx=(0, 4))
+        self.btn_clash = RoundButton(
+            quick_row, text="简易 Clash", command=self.open_clash_workbench,
+            bg_parent=COLORS["bg"], fill=COLORS["btn"], hover_fill=COLORS["btn_hover"],
+            fg="#7dd3fc", border=COLORS["card_border"], radius=9, font=("Microsoft YaHei UI", 8, "bold"),
+            width=140, height=27,
         )
-        self.btn_sep.pack(side="left", fill="x", expand=True)
+        self.btn_clash.grid(row=0, column=1, sticky="ew", padx=(4, 0))
+
+        # 常用功能工具格（圆角工具区卡片：2 行 × 3 列全部直出）
+        tools_card, tools_inner = _make_round_card(
+            self.panel_frame,
+            parent_bg=COLORS["bg"],
+            fill=COLORS["card"],
+            border=COLORS["card_border"],
+            radius=11,
+            padx=8,
+            pady=7,
+        )
+        tools_card.pack(fill="x", padx=10, pady=(2, 4))
+        for col in range(3):
+            tools_inner.columnconfigure(col, weight=1)
+
+        self.btn_sep = RoundButton(
+            tools_inner, text="分开窗口", command=self.separate_windows,
+            bg_parent=COLORS["card"], fill=COLORS["btn"], hover_fill=COLORS["btn_hover"],
+            fg=COLORS["text"], radius=7, font=("Microsoft YaHei UI", 8), width=84, height=24,
+        )
+        self.btn_sep.grid(row=0, column=0, sticky="ew", padx=2, pady=(0, 4))
+
+        self.btn_check = RoundButton(
+            tools_inner, text="立即巡检", command=self.trigger_check_now,
+            bg_parent=COLORS["card"], fill=COLORS["btn"], hover_fill=COLORS["btn_hover"],
+            fg=COLORS["text"], radius=7, font=("Microsoft YaHei UI", 8), width=84, height=24,
+        )
+        self.btn_check.grid(row=0, column=1, sticky="ew", padx=2, pady=(0, 4))
+
+        self.btn_sync = RoundButton(
+            tools_inner, text="同步订阅", command=self.sync_subscription,
+            bg_parent=COLORS["card"], fill=COLORS["btn"], hover_fill=COLORS["btn_hover"],
+            fg=COLORS["text"], radius=7, font=("Microsoft YaHei UI", 8), width=84, height=24,
+        )
+        self.btn_sync.grid(row=0, column=2, sticky="ew", padx=2, pady=(0, 4))
+
+        self.btn_update = RoundButton(
+            tools_inner, text="检查更新", command=self.check_update_now,
+            bg_parent=COLORS["card"], fill=COLORS["btn"], hover_fill=COLORS["btn_hover"],
+            fg=COLORS["text"], radius=7, font=("Microsoft YaHei UI", 8), width=84, height=24,
+        )
+        self.btn_update.grid(row=1, column=0, sticky="ew", padx=2)
+
+        self.btn_badge_toggle = RoundButton(
+            tools_inner, text="铭牌:开", command=self.toggle_badge,
+            bg_parent=COLORS["card"], fill=COLORS["btn"], hover_fill=COLORS["btn_hover"],
+            fg="#86efac", radius=7, font=("Microsoft YaHei UI", 8), width=84, height=24,
+        )
+        self.btn_badge_toggle.grid(row=1, column=1, sticky="ew", padx=2)
+
+        self.btn_quit = RoundButton(
+            tools_inner, text="退出", command=self.quit_app,
+            bg_parent=COLORS["card"], fill=COLORS["btn_danger"], hover_fill=COLORS["btn_danger_hover"],
+            fg="#fca5a5", radius=7, font=("Microsoft YaHei UI", 8), width=84, height=24,
+        )
+        self.btn_quit.grid(row=1, column=2, sticky="ew", padx=2)
 
         self.footer_lbl = tk.Label(
             self.panel_frame, text="正在连接本地总控服务...", bg=COLORS["bg"], fg=COLORS["muted"],
-            font=("Microsoft YaHei UI", 8), anchor="w", wraplength=270, justify="left",
+            font=("Microsoft YaHei UI", 8), anchor="w", wraplength=290, justify="left",
         )
-        self.footer_lbl.pack(fill="x", padx=10, pady=(2, 6))
+        self.footer_lbl.pack(fill="x", padx=12, pady=(2, 8))
+
+    def _draw_strip_canvas(self) -> None:
+        c = self.strip_canvas
+        c.delete("all")
+        accent = self._strip_accent
+        pts = _round_rect_points(1, 1, COLLAPSED_W - 1, COLLAPSED_H - 1, 12)
+        c.create_polygon(pts, smooth=True, fill=COLORS["card"], outline=accent, width=1.5)
+        bar_x1, bar_x2 = (3, 7) if self.side == "right" else (COLLAPSED_W - 7, COLLAPSED_W - 3)
+        bar_pts = _round_rect_points(bar_x1, 12, bar_x2, COLLAPSED_H - 12, 2)
+        c.create_polygon(bar_pts, smooth=True, fill=accent, outline=accent)
+        cx = COLLAPSED_W / 2.0 + (2 if self.side == "right" else -2)
+        c.create_oval(cx - 4, 18, cx + 4, 26, fill=accent, outline="")
+        for idx, ch in enumerate(("代", "理", "控")):
+            c.create_text(
+                cx, 48 + idx * 24, text=ch, fill=COLORS["text"],
+                font=("Microsoft YaHei UI", 9, "bold"),
+            )
 
     def _rebuild_dynamic_cards(self, data: dict) -> None:
-        """按服务下发的受控通道与 Chrome 页面动态构建卡片与按钮。"""
+        """按服务下发的受控通道与 Chrome 页面动态构建圆角卡片与按钮。"""
         channels = data.get("channels") or {}
         accounts = [a for a in (data.get("accounts") or []) if a.get("kind") == "chrome"]
         bound_unmanaged = {a.get("channel") for a in accounts if a.get("channel")}
@@ -260,8 +540,16 @@ class FloatingDock:
         total_btn_rows = 0
         for cid in visible_cids:
             ch = channels[cid]
-            card = tk.Frame(self.cards_container, bg=COLORS["card"], padx=9, pady=6)
-            card.pack(fill="x", padx=10, pady=3)
+            card_canvas, card = _make_round_card(
+                self.cards_container,
+                parent_bg=COLORS["bg"],
+                fill=COLORS["card"],
+                border=COLORS["card_border"],
+                radius=12,
+                padx=10,
+                pady=7,
+            )
+            card_canvas.pack(fill="x", padx=10, pady=3)
 
             top = tk.Frame(card, bg=COLORS["card"])
             top.pack(fill="x")
@@ -280,7 +568,7 @@ class FloatingDock:
                 card, text="出口 IP：检测中..." if ch.get("managed") else "本机端口通道",
                 bg=COLORS["card"], fg=COLORS["muted"], font=("Consolas", 8), anchor="w",
             )
-            ip_lbl.pack(fill="x", pady=(2, 4))
+            ip_lbl.pack(fill="x", pady=(2, 5))
 
             ch_accs = [a for a in accounts if a.get("channel") == cid]
             if ch_accs:
@@ -288,26 +576,34 @@ class FloatingDock:
                     chunk = ch_accs[row_start:row_start + 2]
                     total_btn_rows += 1
                     btns_row = tk.Frame(card, bg=COLORS["card"])
-                    btns_row.pack(fill="x", pady=(0, 3 if row_start + 2 < len(ch_accs) else 0))
+                    btns_row.pack(fill="x", pady=(0, 4 if row_start + 2 < len(ch_accs) else 0))
+                    btns_row.columnconfigure(0, weight=1)
+                    if len(chunk) > 1:
+                        btns_row.columnconfigure(1, weight=1)
                     for i, acc in enumerate(chunk):
                         aid = acc["id"]
-                        btn = tk.Button(
+                        btn = RoundButton(
                             btns_row,
                             text=acc.get("name", aid),
                             command=lambda x=aid: self.open_win(x),
-                            bg=COLORS["btn"], fg=COLORS["text"], relief="flat", bd=0,
-                            font=("Microsoft YaHei UI", 8, "bold"), padx=6, pady=3, cursor="hand2",
+                            bg_parent=COLORS["card"],
+                            fill=COLORS["btn"],
+                            hover_fill=COLORS["btn_hover"],
+                            fg=COLORS["text"],
+                            radius=7,
+                            font=("Microsoft YaHei UI", 8, "bold"),
+                            width=128,
+                            height=24,
                         )
-                        pad_r = 4 if i < len(chunk) - 1 else 0
-                        btn.pack(side="left", fill="x", expand=True, padx=(0, pad_r))
+                        btn.grid(row=0, column=i, sticky="ew", padx=(0, 4 if i == 0 and len(chunk) > 1 else 0))
                         self._acc_buttons[aid] = btn
             else:
                 total_btn_rows += 1
 
             self._ch_widgets[cid] = {"dot": dot, "ip": ip_lbl, "delay": delay_lbl, "managed": bool(ch.get("managed"))}
 
-        calc_h = 114 + len(visible_cids) * 56 + total_btn_rows * 32 + (26 if self._has_update else 0)
-        self._expanded_h = min(max(210, calc_h), int(self.screen_h * 0.78))
+        calc_h = 188 + len(visible_cids) * 60 + total_btn_rows * 30 + (30 if self._has_update else 0)
+        self._expanded_h = min(max(265, calc_h), int(self.screen_h * 0.84))
         if self.expanded:
             self._apply_geometry(expanded=True)
 
@@ -335,14 +631,19 @@ class FloatingDock:
         self.y_pos = max(40, min(self.y_pos, self.screen_h - self._expanded_h - 40))
         if expanded:
             w, h = EXPANDED_W, self._expanded_h
-            x = (self.screen_w - w) if self.side == "right" else 0
+            x = (self.screen_w - w - 4) if self.side == "right" else 4
             self.strip_frame.pack_forget()
             self.panel_frame.pack(fill="both", expand=True)
+            self.root.attributes("-alpha", ALPHA_EXPANDED)
+            radius = 16
         else:
             w, h = COLLAPSED_W, COLLAPSED_H
-            x = (self.screen_w - w) if self.side == "right" else 0
+            x = (self.screen_w - w - 2) if self.side == "right" else 2
             self.panel_frame.pack_forget()
             self.strip_frame.pack(fill="both", expand=True)
+            self._draw_strip_canvas()
+            self.root.attributes("-alpha", ALPHA_COLLAPSED)
+            radius = 14
         self.root.geometry(f"{w}x{h}+{x}+{self.y_pos}")
         self.root.update_idletasks()
         try:
@@ -351,6 +652,7 @@ class FloatingDock:
             ctypes.windll.user32.SetWindowPos(
                 hwnd, HWND_TOPMOST, int(x), int(self.y_pos), int(w), int(h), SWP_NOACTIVATE
             )
+            _apply_round_window_region(self.root, w, h, radius)
         except Exception:
             pass
 
@@ -381,7 +683,7 @@ class FloatingDock:
             self._dragging = True
             self.y_pos = max(40, min(self._drag_orig_y + dy, self.screen_h - self._expanded_h - 40))
             w = COLLAPSED_W if not self.expanded else EXPANDED_W
-            x = (self.screen_w - w) if self.side == "right" else 0
+            x = (self.screen_w - w - 2) if self.side == "right" else 2
             self.root.geometry(f"+{x}+{self.y_pos}")
 
     def _on_strip_release(self, _event) -> None:
@@ -469,23 +771,25 @@ class FloatingDock:
         self._popup_menu = menu_win
         menu_win.overrideredirect(True)
         menu_win.attributes("-topmost", True)
+        menu_win.attributes("-alpha", 0.94)
         try:
             menu_win.wm_attributes("-toolwindow", True)
         except Exception:
             pass
-        menu_win.configure(bg=COLORS["border"], padx=1, pady=1)
+        menu_win.configure(bg=COLORS["card_border"], padx=1, pady=1)
 
-        box = tk.Frame(menu_win, bg=COLORS["card"], padx=4, pady=4)
+        box = tk.Frame(menu_win, bg=COLORS["card"], padx=5, pady=5)
         box.pack(fill="both", expand=True)
 
         items = [
             ("＋ 新增页面", self.open_add_page_dialog, False),
             ("简易 Clash 工作台", self.open_clash_workbench, False),
             ("打开完整总控面板", self.open_dashboard, False),
+            ("同步最新订阅节点", self.sync_subscription, False),
             ("检查软件更新", self.check_update_now, False),
             ("一键分开账号窗口", self.separate_windows, False),
             ("立即巡检刷新", self.trigger_check_now, False),
-            ("开启/关闭窗口身份铭牌", self.toggle_badge, False),
+            ("开启/关闭窗口身份竖条", self.toggle_badge, False),
             ("切换左/右侧停靠", self.toggle_side, False),
             None,
             ("退出悬浮条", self.quit_app, True),
@@ -497,13 +801,13 @@ class FloatingDock:
 
         for item in items:
             if item is None:
-                tk.Frame(box, bg=COLORS["border"], height=1).pack(fill="x", padx=6, pady=4)
+                tk.Frame(box, bg=COLORS["card_border"], height=1).pack(fill="x", padx=6, pady=4)
                 continue
             label, cb, is_danger = item
             fg_col = "#fca5a5" if is_danger else COLORS["text"]
             btn = tk.Label(
                 box, text=label, bg=COLORS["card"], fg=fg_col,
-                font=("Microsoft YaHei UI", 9), anchor="w", padx=12, pady=6, cursor="hand2",
+                font=("Microsoft YaHei UI", 9), anchor="w", padx=12, pady=5, cursor="hand2",
             )
             btn.pack(fill="x")
             btn.bind("<Enter>", lambda _e, w=btn: w.configure(bg="#1e3a5f"))
@@ -511,13 +815,15 @@ class FloatingDock:
             btn.bind("<Button-1>", lambda _e, fn=cb: _invoke(fn))
 
         menu_win.update_idletasks()
-        mw = max(172, menu_win.winfo_reqwidth())
+        mw = max(176, menu_win.winfo_reqwidth())
         mh = menu_win.winfo_reqheight()
         self.screen_w = self.root.winfo_screenwidth()
         self.screen_h = self.root.winfo_screenheight()
         px = min(max(8, int(event.x_root)), max(8, self.screen_w - mw - 8))
         py = min(max(8, int(event.y_root)), max(8, self.screen_h - mh - 8))
         menu_win.geometry(f"{mw}x{mh}+{px}+{py}")
+        menu_win.update_idletasks()
+        _apply_round_window_region(menu_win, mw, mh, 12)
 
         def _on_focus_out(_e=None):
             def _chk():
@@ -543,6 +849,23 @@ class FloatingDock:
 
     def open_clash_workbench(self) -> None:
         webbrowser.open(API_BASE + "/#clash")
+
+    def sync_subscription(self) -> None:
+        def _run():
+            try:
+                res = _http_post("/api/sync-subscription", timeout=15.0)
+                st = _http_get("/api/status", timeout=3.0)
+                msg = str(res.get("message") or "订阅同步完成")
+
+                def _ok():
+                    self.latest_data = st
+                    self._set_toast(msg)
+
+                self.root.after(0, _ok)
+            except Exception as exc:
+                self.root.after(0, lambda m=f"同步失败：{exc}": self._set_toast(m))
+
+        threading.Thread(target=_run, daemon=True).start()
 
     def check_update_now(self) -> None:
         def _run():
@@ -595,9 +918,10 @@ class FloatingDock:
         dlg.title("快捷新增页面")
         dlg.configure(bg=COLORS["bg"])
         dlg.attributes("-topmost", True)
+        dlg.attributes("-alpha", 0.96)
         dlg.resizable(False, False)
 
-        w, h = 340, 390
+        w, h = 348, 398
         sx = max(40, (self.screen_w - w) // 2)
         sy = max(40, (self.screen_h - h) // 2)
         dlg.geometry(f"{w}x{h}+{sx}+{sy}")
@@ -633,10 +957,10 @@ class FloatingDock:
             webbrowser.open(API_BASE + "/#add-node")
             _close_dlg()
 
-        tk.Button(
+        RoundButton(
             ch_row, text="＋ 新节点", command=_goto_add_node,
-            bg=COLORS["btn"], fg="#7dd3fc", relief="flat", bd=0,
-            font=("Microsoft YaHei UI", 8, "bold"), padx=8, pady=4, cursor="hand2",
+            bg_parent=COLORS["bg"], fill=COLORS["btn"], hover_fill=COLORS["btn_hover"],
+            fg="#7dd3fc", radius=7, font=("Microsoft YaHei UI", 8, "bold"), width=74, height=25,
         ).pack(side="right")
 
         tk.Label(wrap, text="运行环境模式", bg=COLORS["bg"], fg=COLORS["muted"], font=("Microsoft YaHei UI", 8), anchor="w").pack(fill="x")
@@ -677,7 +1001,7 @@ class FloatingDock:
         def _toggle_reuse(*_args):
             if env_var.get() == "reuse_account":
                 reuse_wrap.pack(fill="x", before=url_lbl)
-                dlg.geometry(f"{w}x435+{sx}+{sy}")
+                dlg.geometry(f"{w}x442+{sx}+{sy}")
             else:
                 reuse_wrap.pack_forget()
                 dlg.geometry(f"{w}x{h}+{sx}+{sy}")
@@ -726,19 +1050,22 @@ class FloatingDock:
 
         threading.Thread(target=_load_opts, daemon=True).start()
 
-        submit_btn = tk.Button(
-            btn_row, text="创建页面",
-            bg=COLORS["btn_primary"], fg="#ffffff", relief="flat", bd=0,
-            font=("Microsoft YaHei UI", 9, "bold"), padx=14, pady=5, cursor="hand2",
+        submit_busy = [False]
+        submit_btn = RoundButton(
+            btn_row, text="创建页面", command=lambda: _do_submit(),
+            bg_parent=COLORS["bg"], fill=COLORS["btn_primary"], hover_fill=COLORS["btn_primary_hover"],
+            fg="#ffffff", radius=8, font=("Microsoft YaHei UI", 9, "bold"), width=88, height=28,
         )
-        tk.Button(
+        RoundButton(
             btn_row, text="取消", command=_close_dlg,
-            bg=COLORS["btn"], fg=COLORS["text"], relief="flat", bd=0,
-            font=("Microsoft YaHei UI", 9), padx=12, pady=5, cursor="hand2",
+            bg_parent=COLORS["bg"], fill=COLORS["btn"], hover_fill=COLORS["btn_hover"],
+            fg=COLORS["text"], radius=8, font=("Microsoft YaHei UI", 9), width=68, height=28,
         ).pack(side="right")
         submit_btn.pack(side="right", padx=(0, 8))
 
         def _do_submit():
+            if submit_busy[0]:
+                return
             err_lbl.configure(text="")
             nm = name_var.get().strip()
             if not nm:
@@ -762,7 +1089,8 @@ class FloatingDock:
                     return
                 payload["reuse_account_id"] = meta[0]
 
-            submit_btn.configure(state="disabled", text="创建中...")
+            submit_busy[0] = True
+            submit_btn.configure(text="创建中...")
 
             def _post():
                 try:
@@ -780,21 +1108,22 @@ class FloatingDock:
                     msg = str(exc)
 
                     def _fail():
+                        submit_busy[0] = False
                         if dlg.winfo_exists():
                             err_lbl.configure(text=f"⚠️ {msg}")
-                            submit_btn.configure(state="normal", text="创建页面")
+                            submit_btn.configure(text="创建页面")
 
                     self.root.after(0, _fail)
 
             threading.Thread(target=_post, daemon=True).start()
 
-        submit_btn.configure(command=_do_submit)
         dlg.after(80, name_entry.focus_force)
 
     def trigger_check_now(self) -> None:
         def _run():
             try:
                 _http_post("/api/check-now")
+                self.root.after(0, lambda: self._set_toast("巡检刷新已完成"))
             except Exception:
                 pass
         threading.Thread(target=_run, daemon=True).start()
@@ -825,38 +1154,165 @@ class FloatingDock:
         self.badge_enabled = not self.badge_enabled
         if not self.badge_enabled:
             self.badge_win.withdraw()
-        self._set_toast("已开启窗口身份铭牌" if self.badge_enabled else "已关闭窗口身份铭牌")
+        self.btn_badge_toggle.configure(
+            text="铭牌:开" if self.badge_enabled else "铭牌:关",
+            fg="#86efac" if self.badge_enabled else COLORS["muted"],
+        )
+        self._set_toast("已开启窗口身份竖条" if self.badge_enabled else "已关闭窗口身份竖条")
 
     def _build_badge_window(self) -> None:
         self.badge_win = tk.Toplevel(self.root)
         self.badge_win.overrideredirect(True)
         self.badge_win.attributes("-topmost", True)
-        self.badge_win.attributes("-alpha", 0.93)
+        self.badge_win.attributes("-alpha", ALPHA_BADGE_COLLAPSED)
         try:
             self.badge_win.wm_attributes("-toolwindow", True)
         except Exception:
             pass
-        self.badge_label = tk.Label(
+        self.badge_canvas = tk.Canvas(
             self.badge_win,
-            text="",
+            width=BADGE_COLLAPSED_W,
+            height=BADGE_HEIGHT,
             bg="#0369a1",
-            fg="#ffffff",
-            font=("Microsoft YaHei UI", 9, "bold"),
-            padx=12,
-            pady=3,
+            highlightthickness=0,
+            bd=0,
+            cursor="hand2",
         )
-        self.badge_label.pack()
+        self.badge_canvas.pack(fill="both", expand=True)
+        self.badge_canvas.bind("<Enter>", self._on_badge_enter)
+        self.badge_canvas.bind("<Leave>", self._on_badge_leave)
+        self.badge_canvas.bind("<ButtonPress-1>", self._on_badge_press)
+        self.badge_canvas.bind("<B1-Motion>", self._on_badge_drag)
+        self.badge_canvas.bind("<ButtonRelease-1>", self._on_badge_release)
         self.badge_win.withdraw()
 
-    def _apply_badge_click_through(self) -> int:
+    def _apply_badge_nonactivate_style(self) -> int:
         wid = self.badge_win.winfo_id()
         hwnd = ctypes.windll.user32.GetParent(wid) or wid
-        if not self._badge_click_through_done:
+        if not self._badge_style_done:
             ex = ctypes.windll.user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
-            new_ex = ex | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
+            new_ex = ex | WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
             ctypes.windll.user32.SetWindowLongW(hwnd, GWL_EXSTYLE, new_ex)
-            self._badge_click_through_done = True
+            self._badge_style_done = True
         return hwnd
+
+    def _draw_badge_canvas(self, w: int, h: int) -> None:
+        c = self.badge_canvas
+        c.configure(width=w, height=h, bg=self._badge_color)
+        c.delete("all")
+        pts = _round_rect_points(0, 0, w, h, 10)
+        c.create_polygon(pts, smooth=True, fill=self._badge_color, outline="#e2e8f0", width=1)
+        # 右端保留极简竖纹手柄，收起态不挡任何 Chrome 标签页
+        grip_x = w - 9
+        c.create_line(grip_x, 6, grip_x, h - 6, fill="#f8fafc", width=2, capstyle="round")
+        if w > BADGE_COLLAPSED_W + 28 and self._badge_text:
+            c.create_text(
+                10,
+                h / 2.0,
+                text=self._badge_text,
+                fill="#ffffff",
+                font=("Microsoft YaHei UI", 9, "bold"),
+                anchor="w",
+            )
+
+    def _position_badge(self, width: int) -> None:
+        if not self._badge_last_rect:
+            return
+        bx, by, bw, bh = compute_drawer_badge_rect(
+            self._badge_last_rect,
+            expanded=(width > BADGE_COLLAPSED_W),
+            expanded_w=width,
+            platform_name="windows",
+            right_reserve=self._badge_right_reserve,
+            collapsed_w=BADGE_COLLAPSED_W,
+            height=BADGE_HEIGHT,
+        )
+        if width <= BADGE_COLLAPSED_W:
+            bw = BADGE_COLLAPSED_W
+        self._draw_badge_canvas(bw, bh)
+        self.badge_win.geometry(f"{bw}x{bh}+{bx}+{by}")
+        try:
+            hwnd = self._apply_badge_nonactivate_style()
+            ctypes.windll.user32.SetWindowPos(
+                hwnd, HWND_TOPMOST, int(bx), int(by), int(bw), int(bh),
+                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            )
+            _apply_round_window_region(self.badge_win, bw, bh, 11)
+        except Exception:
+            pass
+
+    def _step_badge_anim(self) -> None:
+        self._badge_anim_job = None
+        diff = self._badge_target_w - self._badge_anim_w
+        if abs(diff) <= 3:
+            self._badge_anim_w = self._badge_target_w
+            self.badge_win.attributes(
+                "-alpha", ALPHA_BADGE_EXPANDED if self._badge_expanded else ALPHA_BADGE_COLLAPSED
+            )
+            self._position_badge(self._badge_anim_w)
+            return
+        step = max(4, int(abs(diff) * 0.36))
+        self._badge_anim_w += step if diff > 0 else -step
+        self._position_badge(self._badge_anim_w)
+        self._badge_anim_job = self.root.after(16, self._step_badge_anim)
+
+    def _animate_badge_to(self, expand: bool) -> None:
+        self._badge_expanded = expand
+        self._badge_target_w = self._badge_full_w if expand else BADGE_COLLAPSED_W
+        if self._badge_anim_job:
+            self.root.after_cancel(self._badge_anim_job)
+            self._badge_anim_job = None
+        self._step_badge_anim()
+
+    def _on_badge_enter(self, _e=None) -> None:
+        if self._badge_collapse_job:
+            self.root.after_cancel(self._badge_collapse_job)
+            self._badge_collapse_job = None
+        if not self._badge_expanded:
+            self._animate_badge_to(True)
+
+    def _on_badge_leave(self, _e=None) -> None:
+        if self._badge_dragging:
+            return
+        if self._badge_collapse_job:
+            self.root.after_cancel(self._badge_collapse_job)
+        self._badge_collapse_job = self.root.after(360, self._check_badge_pointer_and_collapse)
+
+    def _pointer_in_badge(self, pad: int = 4) -> bool:
+        try:
+            px, py = self.root.winfo_pointerxy()
+            bx = self.badge_win.winfo_rootx() - pad
+            by = self.badge_win.winfo_rooty() - pad
+            bw = self.badge_win.winfo_width() + pad * 2
+            bh = self.badge_win.winfo_height() + pad * 2
+            return bx <= px <= bx + bw and by <= py <= by + bh
+        except Exception:
+            return False
+
+    def _check_badge_pointer_and_collapse(self) -> None:
+        self._badge_collapse_job = None
+        if self._badge_dragging:
+            return
+        if self._pointer_in_badge():
+            self._badge_collapse_job = self.root.after(360, self._check_badge_pointer_and_collapse)
+            return
+        if self._badge_expanded:
+            self._animate_badge_to(False)
+
+    def _on_badge_press(self, event) -> None:
+        self._badge_drag_x = event.x_root
+        self._badge_drag_reserve = self._badge_right_reserve
+        self._badge_dragging = False
+
+    def _on_badge_drag(self, event) -> None:
+        dx = event.x_root - self._badge_drag_x
+        if abs(dx) > 3:
+            self._badge_dragging = True
+            self._badge_right_reserve = max(80, min(520, self._badge_drag_reserve - dx))
+            self._position_badge(self._badge_anim_w)
+
+    def _on_badge_release(self, _event) -> None:
+        self._badge_dragging = False
 
     def _start_active_watcher(self) -> None:
         def _watch():
@@ -874,6 +1330,8 @@ class FloatingDock:
 
     def _update_badge(self, info: dict | None) -> None:
         if not self.badge_enabled or not info or not info.get("active"):
+            self._badge_expanded = False
+            self._badge_anim_w = BADGE_COLLAPSED_W
             self.badge_win.withdraw()
             return
         acc_id = info.get("acc_id")
@@ -881,7 +1339,7 @@ class FloatingDock:
         if len(rect) != 4:
             self.badge_win.withdraw()
             return
-        left, top, right, _bottom = rect
+        left, _top, right, _bottom = rect
         win_w = right - left
         if win_w < 380:
             self.badge_win.withdraw()
@@ -899,30 +1357,25 @@ class FloatingDock:
         ip = ch.get("actual_ip") or ch.get("locked_ip") or "--"
         lock = "🔒" if ch.get("ip_matched") else "⚠️"
         bg = acc.get("badge_color") or "#0369a1"
+        if ch.get("killed") or ch.get("status") in ("alert", "ip_drift"):
+            bg = "#b91c1c"
         flag = acc.get("flag") or "🌐"
-        txt = f"{flag} {acc.get('name', acc_id)} · {acc.get('region', '')} {ip} {lock}"
+        txt = f"{flag} {acc.get('name', acc_id)} · {ip} {lock}"
 
         note = ((d.get("account_notes") or {}).get(acc_id) or "").strip()
         if note:
-            txt += f" · {note[:24]}"
+            txt += f" · {note[:16]}"
 
-        self.badge_win.configure(bg=bg)
-        self.badge_label.configure(text=txt, bg=bg)
+        self._badge_color = bg
+        self._badge_text = txt
+        self._badge_last_rect = [int(v) for v in rect]
+        self._badge_full_w = max(210, min(420, len(txt) * 11 + 38))
+        if self._badge_expanded:
+            self._badge_target_w = self._badge_full_w
+            if not self._badge_anim_job:
+                self._badge_anim_w = self._badge_full_w
         self.badge_win.deiconify()
-        self.badge_win.update_idletasks()
-        bw = self.badge_win.winfo_reqwidth()
-        bh = self.badge_win.winfo_reqheight()
-        bx = max(left + 16, min(left + (win_w - bw) // 2, right - bw - 200))
-        by = max(2, top + 6)
-        self.badge_win.geometry(f"{bw}x{bh}+{bx}+{by}")
-        try:
-            hwnd = self._apply_badge_click_through()
-            ctypes.windll.user32.SetWindowPos(
-                hwnd, HWND_TOPMOST, int(bx), int(by), int(bw), int(bh),
-                SWP_NOACTIVATE | SWP_SHOWWINDOW,
-            )
-        except Exception:
-            pass
+        self._position_badge(self._badge_anim_w)
 
     def _set_toast(self, msg: str) -> None:
         self.toast_msg = msg
@@ -955,9 +1408,9 @@ class FloatingDock:
         self.root.after(650, self._blink_tick)
 
     def _paint_strip(self, accent_color: str) -> None:
-        self.strip_frame.configure(highlightbackground=accent_color)
-        self.strip_bar.configure(bg=accent_color)
-        self.strip_dot.configure(fg=accent_color)
+        self._strip_accent = accent_color
+        if not self.expanded:
+            self._draw_strip_canvas()
 
     def _status_color(self, st: str) -> str:
         if st == "ok":
@@ -984,7 +1437,7 @@ class FloatingDock:
             if has_upd:
                 self._update_url = str(upd.get("release_url") or API_BASE)
                 self.update_bar.configure(text=f"⬆ 发现新版本 v{upd.get('latest_version')} · 点击前往更新")
-                self.update_bar.pack(fill="x", padx=10, pady=(2, 2), before=self.cards_container)
+                self.update_bar.pack(fill="x", padx=10, pady=(2, 3), before=self.cards_container)
             else:
                 self.update_bar.pack_forget()
             self._layout_signature = None
@@ -1012,7 +1465,7 @@ class FloatingDock:
             widgets["dot"].configure(fg=self._status_color(ch.get("status", "unknown")))
             ip = ch.get("actual_ip") or ch.get("locked_ip") or "未知"
             tag = "🔒家宽" if ch.get("lock_mode") == "jp_residential" else "🔒"
-            lock = tag if ch.get("ip_matched") else "⚠️"
+            lock = "🛑熔断" if ch.get("killed") else (tag if ch.get("ip_matched") else "⚠️")
             widgets["ip"].configure(text=f"出口 {ip} {lock}")
             delay_val = ch.get("delay_ms")
             widgets["delay"].configure(
