@@ -9,9 +9,10 @@ import sys
 import threading
 import urllib.parse
 
-from . import clash_client, taskbar_helper, window_manager
+from . import clash_client, config, config_manager, taskbar_helper, updater, window_manager
 from .config import (
     APP_NAME,
+    APP_VERSION,
     BASE_DIR,
     CHANNELS,
     IS_MACOS,
@@ -21,7 +22,6 @@ from .config import (
     PLATFORM_NAME,
     RUNTIME_DIR,
     STATIC_DIR,
-    USING_EXAMPLE_CONFIG,
     append_log,
 )
 from .guard_engine import GuardEngine
@@ -161,19 +161,34 @@ def make_handler(engine: GuardEngine):
         def _build_full_status(self) -> dict:
             snap = engine.get_snapshot()
             snap["app_name"] = APP_NAME
+            snap["version"] = APP_VERSION
+            snap["update_info"] = updater.get_cached_update_info()
             snap["platform"] = PLATFORM_NAME
             snap["capabilities"] = {
                 "taskbar_grouping": IS_WINDOWS,
                 "floating_dock": IS_WINDOWS,
                 "macos_menubar": IS_MACOS,
             }
-            snap["using_example_config"] = USING_EXAMPLE_CONFIG
+            snap["using_example_config"] = config.USING_EXAMPLE_CONFIG
+            for cid, ch_snap in (snap.get("channels") or {}).items():
+                meta = config_manager.get_sanitized_channel_config(cid)
+                if meta:
+                    ch_snap.setdefault("source_type", meta.get("source_type"))
+                    if "profile_file" in meta:
+                        ch_snap["profile_file"] = meta["profile_file"]
+                    if "rule" in meta:
+                        ch_snap["rule"] = meta["rule"]
+                    if "manual_proxy_summary" in meta:
+                        ch_snap["manual_proxy_summary"] = meta["manual_proxy_summary"]
             snap["accounts"] = window_manager.get_accounts_status()
             snap["health_checks"] = window_manager.run_health_check()
             return snap
 
         def do_GET(self):
-            path = urllib.parse.urlparse(self.path).path
+            parsed_url = urllib.parse.urlparse(self.path)
+            path = parsed_url.path
+            qs = urllib.parse.parse_qs(parsed_url.query)
+            parts = [urllib.parse.unquote(p) for p in path.strip("/").split("/") if p]
             try:
                 if path in ("/", "/index.html"):
                     index_file = STATIC_DIR / "index.html"
@@ -182,10 +197,27 @@ def make_handler(engine: GuardEngine):
                     self._send_json({"ok": True, "service": APP_NAME})
                 elif path == "/api/status":
                     self._send_json(self._build_full_status())
+                elif path == "/api/config/options":
+                    self._send_json(config_manager.get_config_options())
+                elif path == "/api/subscriptions":
+                    res = config_manager.list_all_subscriptions()
+                    self._send_json(res, 200 if res.get("ok") else 400)
+                elif path == "/api/subscriptions/proxies":
+                    sub_ref = (qs.get("sub_ref") or [""])[0]
+                    q_txt = (qs.get("q") or [""])[0]
+                    proto = (qs.get("proto") or [""])[0]
+                    res = config_manager.list_subscription_proxies(sub_ref, query=q_txt, proto=proto)
+                    self._send_json(res, 200 if res.get("ok") else 400)
+                elif len(parts) == 4 and parts[0] == "api" and parts[1] == "channels" and parts[3] == "clash-settings":
+                    res = config_manager.get_channel_clash_settings(parts[2])
+                    self._send_json(res, 200 if res.get("ok") else 400)
+                elif len(parts) == 4 and parts[0] == "api" and parts[1] == "channels" and parts[3] == "yaml":
+                    res = config_manager.get_channel_raw_yaml(parts[2])
+                    self._send_json(res, 200 if res.get("ok") else 400)
                 elif path == "/api/active-window":
                     self._send_json(window_manager.get_foreground_account())
                 elif path.startswith("/api/channel/") and path.endswith("/nodes"):
-                    ch_id = path.split("/")[3]
+                    ch_id = urllib.parse.unquote(path.split("/")[3])
                     if ch_id not in CHANNELS or not CHANNELS[ch_id].get("managed"):
                         return self._send_json({"error": "未知或不可控通道"}, 404)
                     ch = CHANNELS[ch_id]
@@ -198,6 +230,7 @@ def make_handler(engine: GuardEngine):
 
         def do_POST(self):
             path = urllib.parse.urlparse(self.path).path
+            parts = [urllib.parse.unquote(p) for p in path.strip("/").split("/") if p]
             try:
                 if path == "/api/check-now":
                     engine.run_once()
@@ -207,12 +240,56 @@ def make_handler(engine: GuardEngine):
                     if res.get("ok"):
                         engine.run_once()
                     self._send_json(res, 200 if res.get("ok") else 400)
+                elif path == "/api/subscriptions/remote":
+                    body = self._read_body()
+                    res = config_manager.create_remote_subscription(body)
+                    self._send_json(res, 200 if res.get("ok") else 400)
+                elif path == "/api/subscriptions/refresh":
+                    body = self._read_body()
+                    res = config_manager.refresh_subscription(str(body.get("sub_ref") or ""))
+                    self._send_json(res, 200 if res.get("ok") else 400)
+                elif path == "/api/subscriptions/preview":
+                    body = self._read_body()
+                    res = config_manager.preview_subscription_nodes(
+                        profile_file=body.get("sub_ref") or body.get("profile_file"),
+                        include_all=body.get("include_all") or [],
+                        include_any=body.get("include_any") or [],
+                        exclude_any=body.get("exclude_any") or [],
+                    )
+                    self._send_json(res, 200 if res.get("ok") else 400)
+                elif path == "/api/proxy/parse":
+                    body = self._read_body()
+                    try:
+                        parsed = config_manager.parse_proxy_uri(str(body.get("uri") or ""))
+                        self._send_json({"ok": True, "proxy": parsed})
+                    except ValueError as exc:
+                        self._send_json({"ok": False, "error": str(exc)}, 400)
+                elif path == "/api/channels":
+                    body = self._read_body()
+                    res = config_manager.create_channel(body, engine=engine)
+                    self._send_json(res, 200 if res.get("ok") else 400)
+                elif len(parts) == 4 and parts[0] == "api" and parts[1] == "channels" and parts[3] == "apply-proxies":
+                    body = self._read_body()
+                    res = config_manager.apply_subscription_proxies_to_channel(
+                        parts[2],
+                        sub_ref=str(body.get("sub_ref") or ""),
+                        selected_names=body.get("selected_names") or [],
+                        replace=bool(body.get("replace", False)),
+                        engine=engine,
+                    )
+                    self._send_json(res, 200 if res.get("ok") else 400)
+                elif path == "/api/accounts":
+                    body = self._read_body()
+                    res = config_manager.create_account(body, engine=engine)
+                    self._send_json(res, 200 if res.get("ok") else 400)
                 elif path.startswith("/api/channel/") and path.endswith("/delay"):
-                    ch_id = path.split("/")[3]
+                    ch_id = urllib.parse.unquote(path.split("/")[3])
                     if ch_id not in CHANNELS or not CHANNELS[ch_id].get("managed"):
                         return self._send_json({"error": "未知通道"}, 404)
                     ch = CHANNELS[ch_id]
-                    delays = clash_client.test_all_delays(ch["ctrl_port"], ch["group"])
+                    delays = clash_client.test_all_delays(
+                        ch["ctrl_port"], ch["group"], delay_url=ch.get("delay_test_url")
+                    )
                     self._send_json({"ok": True, "delays": delays})
                 elif path.startswith("/api/channel/") and path.endswith("/switch"):
                     ch_id = path.split("/")[3]
@@ -258,6 +335,60 @@ def make_handler(engine: GuardEngine):
                 elif path == "/api/dock/show":
                     res = _show_or_launch_dock()
                     self._send_json(res, 200 if res.get("ok") else 500)
+                elif path == "/api/update/check":
+                    res = updater.check_for_updates(force=True)
+                    self._send_json({"ok": True, **res})
+                else:
+                    self._send_json({"error": "接口不存在"}, 404)
+            except Exception as exc:
+                self._send_json({"ok": False, "error": str(exc)}, 500)
+
+        def do_PUT(self):
+            path = urllib.parse.urlparse(self.path).path
+            try:
+                parts = [urllib.parse.unquote(p) for p in path.strip("/").split("/") if p]
+                if len(parts) == 4 and parts[0] == "api" and parts[1] == "subscriptions" and parts[2] == "remote":
+                    body = self._read_body()
+                    res = config_manager.update_remote_subscription(
+                        parts[3], body, fetch_now=bool(body.get("fetch_now", False))
+                    )
+                    self._send_json(res, 200 if res.get("ok") else 400)
+                elif len(parts) == 4 and parts[0] == "api" and parts[1] == "channels" and parts[3] == "clash-settings":
+                    body = self._read_body()
+                    res = config_manager.update_channel_clash_settings(parts[2], body, engine=engine)
+                    self._send_json(res, 200 if res.get("ok") else 400)
+                elif len(parts) == 4 and parts[0] == "api" and parts[1] == "channels" and parts[3] == "yaml":
+                    body = self._read_body()
+                    res = config_manager.save_channel_raw_yaml(
+                        parts[2], str(body.get("yaml_text") or ""), engine=engine
+                    )
+                    self._send_json(res, 200 if res.get("ok") else 400)
+                elif len(parts) == 3 and parts[0] == "api" and parts[1] == "channels":
+                    body = self._read_body()
+                    res = config_manager.update_channel(parts[2], body, engine=engine)
+                    self._send_json(res, 200 if res.get("ok") else 400)
+                elif len(parts) == 3 and parts[0] == "api" and parts[1] == "accounts":
+                    body = self._read_body()
+                    res = config_manager.update_account(parts[2], body, engine=engine)
+                    self._send_json(res, 200 if res.get("ok") else 400)
+                else:
+                    self._send_json({"error": "接口不存在"}, 404)
+            except Exception as exc:
+                self._send_json({"ok": False, "error": str(exc)}, 500)
+
+        def do_DELETE(self):
+            path = urllib.parse.urlparse(self.path).path
+            try:
+                parts = [urllib.parse.unquote(p) for p in path.strip("/").split("/") if p]
+                if len(parts) == 4 and parts[0] == "api" and parts[1] == "subscriptions" and parts[2] == "remote":
+                    res = config_manager.delete_remote_subscription(parts[3])
+                    self._send_json(res, 200 if res.get("ok") else 400)
+                elif len(parts) == 3 and parts[0] == "api" and parts[1] == "channels":
+                    res = config_manager.delete_channel(parts[2], engine=engine)
+                    self._send_json(res, 200 if res.get("ok") else 400)
+                elif len(parts) == 3 and parts[0] == "api" and parts[1] == "accounts":
+                    res = config_manager.delete_account(parts[2], engine=engine)
+                    self._send_json(res, 200 if res.get("ok") else 400)
                 else:
                     self._send_json({"error": "接口不存在"}, 404)
             except Exception as exc:
@@ -273,6 +404,7 @@ def main() -> None:
 
     engine = GuardEngine()
     engine.start()
+    updater.start_background_update_checker()
 
     stop_taskbar = threading.Event()
 

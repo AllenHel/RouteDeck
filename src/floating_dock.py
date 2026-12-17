@@ -6,6 +6,8 @@ import json
 import sys
 import threading
 import tkinter as tk
+from tkinter import ttk
+import urllib.error
 import urllib.request
 import webbrowser
 
@@ -72,10 +74,25 @@ def _http_get(path: str, timeout: float = 2.5) -> dict:
         return json.loads(resp.read().decode("utf-8"))
 
 
-def _http_post(path: str, timeout: float = 4.0) -> dict:
-    req = urllib.request.Request(API_BASE + path, data=b"{}", method="POST")
-    with _DIRECT_OPENER.open(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+def _http_post(path: str, payload: dict | None = None, timeout: float = 4.0) -> dict:
+    body = json.dumps(payload or {}, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(
+        API_BASE + path,
+        data=body,
+        method="POST",
+        headers={"Content-Type": "application/json"},
+    )
+    try:
+        with _DIRECT_OPENER.open(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        raw = exc.read().decode("utf-8", errors="ignore")
+        try:
+            err_obj = json.loads(raw)
+            msg = err_obj.get("error") or raw or str(exc)
+        except Exception:
+            msg = raw or str(exc)
+        raise RuntimeError(msg)
 
 
 class FloatingDock:
@@ -105,6 +122,12 @@ class FloatingDock:
         self._drag_orig_y = 0
         self._dragging = False
         self._badge_click_through_done = False
+        self._dialog_open = False
+        self._menu_open = False
+        self._has_update = False
+        self._update_url = API_BASE
+        self._add_dialog: tk.Toplevel | None = None
+        self._popup_menu: tk.Toplevel | None = None
 
         self._layout_signature: tuple | None = None
         self._ch_widgets: dict[str, dict] = {}
@@ -180,18 +203,31 @@ class FloatingDock:
         )
         self.btn_pin.pack(side="right", padx=(0, 5))
 
+        # 更新提醒横条（默认隐藏，发现新版本时展示）
+        self.update_bar = tk.Label(
+            self.panel_frame, text="", bg="#0c4a6e", fg="#bae6fd",
+            font=("Microsoft YaHei UI", 8, "bold"), anchor="w", padx=10, pady=4, cursor="hand2",
+        )
+        self.update_bar.bind("<Button-1>", lambda _e: webbrowser.open(self._update_url))
+
         # 动态受控通道与账号按钮容器
         self.cards_container = tk.Frame(self.panel_frame, bg=COLORS["bg"])
         self.cards_container.pack(fill="x")
 
         quick_row = tk.Frame(self.panel_frame, bg=COLORS["bg"])
         quick_row.pack(fill="x", padx=10, pady=(4, 2))
+        self.btn_add_page = tk.Button(
+            quick_row, text="＋ 新增页面", command=self.open_add_page_dialog,
+            bg=COLORS["btn_primary"], fg="#ffffff", relief="flat", bd=0,
+            font=("Microsoft YaHei UI", 8, "bold"), padx=8, pady=3, cursor="hand2",
+        )
+        self.btn_add_page.pack(side="left", fill="x", expand=True, padx=(0, 4))
         self.btn_sep = tk.Button(
-            quick_row, text="一键分开账号窗口", command=self.separate_windows,
+            quick_row, text="分开窗口", command=self.separate_windows,
             bg="#1e293b", fg="#7dd3fc", relief="flat", bd=0,
             font=("Microsoft YaHei UI", 8, "bold"), padx=8, pady=3, cursor="hand2",
         )
-        self.btn_sep.pack(fill="x")
+        self.btn_sep.pack(side="left", fill="x", expand=True)
 
         self.footer_lbl = tk.Label(
             self.panel_frame, text="正在连接本地总控服务...", bg=COLORS["bg"], fg=COLORS["muted"],
@@ -199,21 +235,19 @@ class FloatingDock:
         )
         self.footer_lbl.pack(fill="x", padx=10, pady=(2, 6))
 
-        self.menu = tk.Menu(self.root, tearoff=0)
-        self.menu.add_command(label="打开完整总控面板", command=self.open_dashboard)
-        self.menu.add_command(label="一键分开账号窗口", command=self.separate_windows)
-        self.menu.add_command(label="立即巡检刷新", command=self.trigger_check_now)
-        self.menu.add_command(label="开启/关闭窗口身份铭牌", command=self.toggle_badge)
-        self.menu.add_command(label="切换左/右侧停靠", command=self.toggle_side)
-        self.menu.add_separator()
-        self.menu.add_command(label="退出悬浮条", command=self.quit_app)
-
     def _rebuild_dynamic_cards(self, data: dict) -> None:
-        """按服务下发的受控通道与 Chrome 账号动态构建卡片与按钮。"""
+        """按服务下发的受控通道与 Chrome 页面动态构建卡片与按钮。"""
         channels = data.get("channels") or {}
         accounts = [a for a in (data.get("accounts") or []) if a.get("kind") == "chrome"]
-        managed_ids = [cid for cid, c in channels.items() if c.get("managed")]
-        sig = (tuple(managed_ids), tuple((a["id"], a.get("channel")) for a in accounts))
+        bound_unmanaged = {a.get("channel") for a in accounts if a.get("channel")}
+        visible_cids = [
+            cid for cid, c in channels.items()
+            if c.get("managed") or cid in bound_unmanaged
+        ]
+        sig = (
+            tuple((cid, channels[cid].get("label"), channels[cid].get("port")) for cid in visible_cids),
+            tuple((a["id"], a.get("name"), a.get("channel")) for a in accounts),
+        )
         if sig == self._layout_signature:
             return
         self._layout_signature = sig
@@ -223,7 +257,8 @@ class FloatingDock:
         self._ch_widgets.clear()
         self._acc_buttons.clear()
 
-        for cid in managed_ids:
+        total_btn_rows = 0
+        for cid in visible_cids:
             ch = channels[cid]
             card = tk.Frame(self.cards_container, bg=COLORS["card"], padx=9, pady=6)
             card.pack(fill="x", padx=10, pady=3)
@@ -242,31 +277,37 @@ class FloatingDock:
             delay_lbl.pack(side="right")
 
             ip_lbl = tk.Label(
-                card, text="出口 IP：检测中...", bg=COLORS["card"], fg=COLORS["muted"],
-                font=("Consolas", 8), anchor="w",
+                card, text="出口 IP：检测中..." if ch.get("managed") else "本机端口通道",
+                bg=COLORS["card"], fg=COLORS["muted"], font=("Consolas", 8), anchor="w",
             )
             ip_lbl.pack(fill="x", pady=(2, 4))
 
             ch_accs = [a for a in accounts if a.get("channel") == cid]
             if ch_accs:
-                btns_row = tk.Frame(card, bg=COLORS["card"])
-                btns_row.pack(fill="x")
-                for i, acc in enumerate(ch_accs):
-                    aid = acc["id"]
-                    btn = tk.Button(
-                        btns_row,
-                        text=acc.get("name", aid),
-                        command=lambda x=aid: self.open_win(x),
-                        bg=COLORS["btn"], fg=COLORS["text"], relief="flat", bd=0,
-                        font=("Microsoft YaHei UI", 8, "bold"), padx=6, pady=3, cursor="hand2",
-                    )
-                    pad_r = 4 if i < len(ch_accs) - 1 else 0
-                    btn.pack(side="left", fill="x", expand=True, padx=(0, pad_r))
-                    self._acc_buttons[aid] = btn
+                for row_start in range(0, len(ch_accs), 2):
+                    chunk = ch_accs[row_start:row_start + 2]
+                    total_btn_rows += 1
+                    btns_row = tk.Frame(card, bg=COLORS["card"])
+                    btns_row.pack(fill="x", pady=(0, 3 if row_start + 2 < len(ch_accs) else 0))
+                    for i, acc in enumerate(chunk):
+                        aid = acc["id"]
+                        btn = tk.Button(
+                            btns_row,
+                            text=acc.get("name", aid),
+                            command=lambda x=aid: self.open_win(x),
+                            bg=COLORS["btn"], fg=COLORS["text"], relief="flat", bd=0,
+                            font=("Microsoft YaHei UI", 8, "bold"), padx=6, pady=3, cursor="hand2",
+                        )
+                        pad_r = 4 if i < len(chunk) - 1 else 0
+                        btn.pack(side="left", fill="x", expand=True, padx=(0, pad_r))
+                        self._acc_buttons[aid] = btn
+            else:
+                total_btn_rows += 1
 
-            self._ch_widgets[cid] = {"dot": dot, "ip": ip_lbl, "delay": delay_lbl}
+            self._ch_widgets[cid] = {"dot": dot, "ip": ip_lbl, "delay": delay_lbl, "managed": bool(ch.get("managed"))}
 
-        self._expanded_h = max(210, 108 + len(managed_ids) * 92)
+        calc_h = 114 + len(visible_cids) * 56 + total_btn_rows * 32 + (26 if self._has_update else 0)
+        self._expanded_h = min(max(210, calc_h), int(self.screen_h * 0.78))
         if self.expanded:
             self._apply_geometry(expanded=True)
 
@@ -283,7 +324,8 @@ class FloatingDock:
             pass
 
     def _topmost_tick(self) -> None:
-        self._ensure_topmost()
+        if not self._menu_open and not self._dialog_open:
+            self._ensure_topmost()
         self.root.after(2500, self._topmost_tick)
 
     def _apply_geometry(self, expanded: bool) -> None:
@@ -325,6 +367,7 @@ class FloatingDock:
         self.root.bind("<Enter>", self._on_enter)
         self.root.bind("<Leave>", self._on_leave)
         self.root.bind("<Button-3>", self._show_menu)
+        self.root.bind_all("<Button-3>", self._on_global_right_click)
         self._bind_strip_recursive(self.strip_frame)
 
     def _on_strip_press(self, event) -> None:
@@ -354,7 +397,7 @@ class FloatingDock:
             self._expand()
 
     def _on_leave(self, _e=None) -> None:
-        if self.pinned or not self.expanded:
+        if self.pinned or self._dialog_open or self._menu_open or not self.expanded:
             return
         if self._collapse_job:
             self.root.after_cancel(self._collapse_job)
@@ -377,12 +420,12 @@ class FloatingDock:
         self.root.after(220, self._pointer_watch_tick)
 
     def _auto_collapse_after_boot(self) -> None:
-        if not self.pinned and self.expanded and not self._pointer_in_dock(pad=4):
+        if not self.pinned and not self._dialog_open and not self._menu_open and self.expanded and not self._pointer_in_dock(pad=4):
             self._apply_geometry(expanded=False)
 
     def _check_pointer_and_collapse(self) -> None:
         self._collapse_job = None
-        if self.pinned or not self.expanded:
+        if self.pinned or self._dialog_open or self._menu_open or not self.expanded:
             return
         if self._pointer_in_dock(pad=4):
             self._collapse_job = self.root.after(450, self._check_pointer_and_collapse)
@@ -392,11 +435,136 @@ class FloatingDock:
     def _expand(self) -> None:
         self._apply_geometry(expanded=True)
 
-    def _show_menu(self, event) -> None:
+    def _on_global_right_click(self, event) -> str | None:
         try:
-            self.menu.tk_popup(event.x_root, event.y_root)
-        finally:
-            self.menu.grab_release()
+            if event.widget.winfo_toplevel() == self.root:
+                self._show_menu(event)
+                return "break"
+        except Exception:
+            pass
+        return None
+
+    def _close_popup_menu(self) -> None:
+        self._menu_open = False
+        if self._popup_menu is not None:
+            try:
+                if self._popup_menu.winfo_exists():
+                    self._popup_menu.destroy()
+            except Exception:
+                pass
+            self._popup_menu = None
+        if self.expanded and not self.pinned and not self._dialog_open and not self._pointer_in_dock(pad=4):
+            if self._collapse_job:
+                self.root.after_cancel(self._collapse_job)
+            self._collapse_job = self.root.after(450, self._check_pointer_and_collapse)
+
+    def _show_menu(self, event) -> None:
+        self._close_popup_menu()
+        if self._collapse_job:
+            self.root.after_cancel(self._collapse_job)
+            self._collapse_job = None
+        self._menu_open = True
+
+        menu_win = tk.Toplevel(self.root)
+        self._popup_menu = menu_win
+        menu_win.overrideredirect(True)
+        menu_win.attributes("-topmost", True)
+        try:
+            menu_win.wm_attributes("-toolwindow", True)
+        except Exception:
+            pass
+        menu_win.configure(bg=COLORS["border"], padx=1, pady=1)
+
+        box = tk.Frame(menu_win, bg=COLORS["card"], padx=4, pady=4)
+        box.pack(fill="both", expand=True)
+
+        items = [
+            ("＋ 新增页面", self.open_add_page_dialog, False),
+            ("简易 Clash 工作台", self.open_clash_workbench, False),
+            ("打开完整总控面板", self.open_dashboard, False),
+            ("检查软件更新", self.check_update_now, False),
+            ("一键分开账号窗口", self.separate_windows, False),
+            ("立即巡检刷新", self.trigger_check_now, False),
+            ("开启/关闭窗口身份铭牌", self.toggle_badge, False),
+            ("切换左/右侧停靠", self.toggle_side, False),
+            None,
+            ("退出悬浮条", self.quit_app, True),
+        ]
+
+        def _invoke(cb):
+            self._close_popup_menu()
+            cb()
+
+        for item in items:
+            if item is None:
+                tk.Frame(box, bg=COLORS["border"], height=1).pack(fill="x", padx=6, pady=4)
+                continue
+            label, cb, is_danger = item
+            fg_col = "#fca5a5" if is_danger else COLORS["text"]
+            btn = tk.Label(
+                box, text=label, bg=COLORS["card"], fg=fg_col,
+                font=("Microsoft YaHei UI", 9), anchor="w", padx=12, pady=6, cursor="hand2",
+            )
+            btn.pack(fill="x")
+            btn.bind("<Enter>", lambda _e, w=btn: w.configure(bg="#1e3a5f"))
+            btn.bind("<Leave>", lambda _e, w=btn: w.configure(bg=COLORS["card"]))
+            btn.bind("<Button-1>", lambda _e, fn=cb: _invoke(fn))
+
+        menu_win.update_idletasks()
+        mw = max(172, menu_win.winfo_reqwidth())
+        mh = menu_win.winfo_reqheight()
+        self.screen_w = self.root.winfo_screenwidth()
+        self.screen_h = self.root.winfo_screenheight()
+        px = min(max(8, int(event.x_root)), max(8, self.screen_w - mw - 8))
+        py = min(max(8, int(event.y_root)), max(8, self.screen_h - mh - 8))
+        menu_win.geometry(f"{mw}x{mh}+{px}+{py}")
+
+        def _on_focus_out(_e=None):
+            def _chk():
+                if not self._menu_open or self._popup_menu is not menu_win:
+                    return
+                try:
+                    focused = self.root.focus_get()
+                    if focused is not None and focused.winfo_toplevel() == menu_win:
+                        return
+                except Exception:
+                    pass
+                self._close_popup_menu()
+
+            try:
+                if menu_win.winfo_exists():
+                    menu_win.after(60, _chk)
+            except Exception:
+                self._close_popup_menu()
+
+        menu_win.bind("<FocusOut>", _on_focus_out)
+        menu_win.bind("<Escape>", lambda _e: self._close_popup_menu())
+        menu_win.after(10, menu_win.focus_force)
+
+    def open_clash_workbench(self) -> None:
+        webbrowser.open(API_BASE + "/#clash")
+
+    def check_update_now(self) -> None:
+        def _run():
+            try:
+                res = _http_post("/api/update/check", timeout=10.0)
+                st = _http_get("/api/status", timeout=3.0)
+                if res.get("error"):
+                    msg = str(res["error"])
+                elif res.get("has_update"):
+                    msg = f"发现新版本 v{res.get('latest_version')}，请点击上方更新条前往"
+                else:
+                    msg = f"当前已是最新版本（v{res.get('current_version', '')}）"
+
+                def _ok():
+                    self.latest_data = st
+                    self._set_toast(msg)
+
+                self.root.after(0, _ok)
+            except Exception as exc:
+                self.root.after(0, lambda m=f"检查更新失败：{exc}": self._set_toast(m))
+
+        threading.Thread(target=_run, daemon=True).start()
 
     def toggle_pin(self) -> None:
         self.pinned = not self.pinned
@@ -411,6 +579,217 @@ class FloatingDock:
 
     def open_dashboard(self) -> None:
         webbrowser.open(API_BASE)
+
+    def open_add_page_dialog(self) -> None:
+        if self._add_dialog and self._add_dialog.winfo_exists():
+            self._add_dialog.lift()
+            self._add_dialog.focus_force()
+            return
+
+        if not self.expanded:
+            self._expand()
+        self._dialog_open = True
+
+        dlg = tk.Toplevel(self.root)
+        self._add_dialog = dlg
+        dlg.title("快捷新增页面")
+        dlg.configure(bg=COLORS["bg"])
+        dlg.attributes("-topmost", True)
+        dlg.resizable(False, False)
+
+        w, h = 340, 390
+        sx = max(40, (self.screen_w - w) // 2)
+        sy = max(40, (self.screen_h - h) // 2)
+        dlg.geometry(f"{w}x{h}+{sx}+{sy}")
+
+        def _close_dlg():
+            self._dialog_open = False
+            self._add_dialog = None
+            try:
+                dlg.destroy()
+            except Exception:
+                pass
+
+        dlg.protocol("WM_DELETE_WINDOW", _close_dlg)
+
+        wrap = tk.Frame(dlg, bg=COLORS["bg"], padx=14, pady=12)
+        wrap.pack(fill="both", expand=True)
+
+        tk.Label(wrap, text="＋ 快捷新增页面", bg=COLORS["bg"], fg=COLORS["text"], font=("Microsoft YaHei UI", 11, "bold"), anchor="w").pack(fill="x", pady=(0, 8))
+
+        tk.Label(wrap, text="页面名称 *", bg=COLORS["bg"], fg=COLORS["muted"], font=("Microsoft YaHei UI", 8), anchor="w").pack(fill="x")
+        name_var = tk.StringVar()
+        name_entry = tk.Entry(wrap, textvariable=name_var, bg=COLORS["card"], fg=COLORS["text"], insertbackground=COLORS["text"], relief="flat", font=("Microsoft YaHei UI", 9))
+        name_entry.pack(fill="x", ipady=5, pady=(2, 8))
+
+        tk.Label(wrap, text="指定节点通道 *", bg=COLORS["bg"], fg=COLORS["muted"], font=("Microsoft YaHei UI", 8), anchor="w").pack(fill="x")
+        ch_row = tk.Frame(wrap, bg=COLORS["bg"])
+        ch_row.pack(fill="x", pady=(2, 8))
+        ch_var = tk.StringVar()
+        ch_combo = ttk.Combobox(ch_row, textvariable=ch_var, state="readonly", font=("Microsoft YaHei UI", 9))
+        ch_combo.pack(side="left", fill="x", expand=True, padx=(0, 6))
+
+        def _goto_add_node():
+            webbrowser.open(API_BASE + "/#add-node")
+            _close_dlg()
+
+        tk.Button(
+            ch_row, text="＋ 新节点", command=_goto_add_node,
+            bg=COLORS["btn"], fg="#7dd3fc", relief="flat", bd=0,
+            font=("Microsoft YaHei UI", 8, "bold"), padx=8, pady=4, cursor="hand2",
+        ).pack(side="right")
+
+        tk.Label(wrap, text="运行环境模式", bg=COLORS["bg"], fg=COLORS["muted"], font=("Microsoft YaHei UI", 8), anchor="w").pack(fill="x")
+        env_var = tk.StringVar(value="isolated")
+        radio_row = tk.Frame(wrap, bg=COLORS["bg"])
+        radio_row.pack(fill="x", pady=(2, 6))
+        tk.Radiobutton(
+            radio_row, text="全新隔离环境（防串号）", variable=env_var, value="isolated",
+            bg=COLORS["bg"], fg=COLORS["text"], selectcolor=COLORS["card"], activebackground=COLORS["bg"],
+            activeforeground=COLORS["text"], font=("Microsoft YaHei UI", 8),
+        ).pack(side="left", padx=(0, 10))
+        tk.Radiobutton(
+            radio_row, text="复用已有环境", variable=env_var, value="reuse_account",
+            bg=COLORS["bg"], fg=COLORS["text"], selectcolor=COLORS["card"], activebackground=COLORS["bg"],
+            activeforeground=COLORS["text"], font=("Microsoft YaHei UI", 8),
+        ).pack(side="left")
+
+        reuse_wrap = tk.Frame(wrap, bg=COLORS["bg"])
+        tk.Label(reuse_wrap, text="选择要复用的已有页面 *", bg=COLORS["bg"], fg=COLORS["muted"], font=("Microsoft YaHei UI", 8), anchor="w").pack(fill="x")
+        reuse_var = tk.StringVar()
+        reuse_combo = ttk.Combobox(reuse_wrap, textvariable=reuse_var, state="readonly", font=("Microsoft YaHei UI", 9))
+        reuse_combo.pack(fill="x", pady=(2, 8))
+
+        url_lbl = tk.Label(wrap, text="默认打开网址（选填）", bg=COLORS["bg"], fg=COLORS["muted"], font=("Microsoft YaHei UI", 8), anchor="w")
+        url_lbl.pack(fill="x")
+        url_var = tk.StringVar()
+        url_entry = tk.Entry(wrap, textvariable=url_var, bg=COLORS["card"], fg=COLORS["text"], insertbackground=COLORS["text"], relief="flat", font=("Microsoft YaHei UI", 9))
+        url_entry.pack(fill="x", ipady=5, pady=(2, 8))
+
+        err_lbl = tk.Label(wrap, text="", bg=COLORS["bg"], fg="#fca5a5", font=("Microsoft YaHei UI", 8), anchor="w", wraplength=310, justify="left")
+        err_lbl.pack(fill="x", pady=(0, 6))
+
+        btn_row = tk.Frame(wrap, bg=COLORS["bg"])
+        btn_row.pack(fill="x", side="bottom", pady=(4, 0))
+        channels_map: dict[str, str] = {}
+        reuse_map: dict[str, tuple[str, str]] = {}
+
+        def _toggle_reuse(*_args):
+            if env_var.get() == "reuse_account":
+                reuse_wrap.pack(fill="x", before=url_lbl)
+                dlg.geometry(f"{w}x435+{sx}+{sy}")
+            else:
+                reuse_wrap.pack_forget()
+                dlg.geometry(f"{w}x{h}+{sx}+{sy}")
+
+        def _on_reuse_selected(_evt=None):
+            meta = reuse_map.get(reuse_var.get())
+            if meta:
+                _, ch_id = meta
+                for disp, cid in channels_map.items():
+                    if cid == ch_id:
+                        ch_var.set(disp)
+                        break
+
+        env_var.trace_add("write", _toggle_reuse)
+        reuse_combo.bind("<<ComboboxSelected>>", _on_reuse_selected)
+
+        def _load_opts():
+            try:
+                opts = _http_get("/api/config/options", timeout=3.0)
+            except Exception as exc:
+                dlg.after(0, lambda: err_lbl.configure(text=f"读取节点列表失败：{exc}"))
+                return
+
+            def _apply():
+                if not dlg.winfo_exists():
+                    return
+                ch_labels = []
+                for c in opts.get("channels") or []:
+                    disp = f"{c.get('label', c['id'])} ({c.get('port', '')})"
+                    channels_map[disp] = c["id"]
+                    ch_labels.append(disp)
+                ch_combo["values"] = ch_labels
+                if ch_labels and not ch_var.get():
+                    ch_var.set(ch_labels[0])
+
+                r_labels = []
+                for e in opts.get("reusable_environments") or []:
+                    disp = f"{e.get('name', e['id'])} ({e.get('channel_label', '')})"
+                    reuse_map[disp] = (e["id"], e.get("channel", ""))
+                    r_labels.append(disp)
+                reuse_combo["values"] = r_labels
+                if r_labels and not reuse_var.get():
+                    reuse_var.set(r_labels[0])
+
+            dlg.after(0, _apply)
+
+        threading.Thread(target=_load_opts, daemon=True).start()
+
+        submit_btn = tk.Button(
+            btn_row, text="创建页面",
+            bg=COLORS["btn_primary"], fg="#ffffff", relief="flat", bd=0,
+            font=("Microsoft YaHei UI", 9, "bold"), padx=14, pady=5, cursor="hand2",
+        )
+        tk.Button(
+            btn_row, text="取消", command=_close_dlg,
+            bg=COLORS["btn"], fg=COLORS["text"], relief="flat", bd=0,
+            font=("Microsoft YaHei UI", 9), padx=12, pady=5, cursor="hand2",
+        ).pack(side="right")
+        submit_btn.pack(side="right", padx=(0, 8))
+
+        def _do_submit():
+            err_lbl.configure(text="")
+            nm = name_var.get().strip()
+            if not nm:
+                err_lbl.configure(text="⚠️ 请填写页面名称")
+                return
+            cid = channels_map.get(ch_var.get())
+            if not cid:
+                err_lbl.configure(text="⚠️ 请选择节点通道")
+                return
+            mode = env_var.get()
+            payload = {
+                "name": nm,
+                "channel": cid,
+                "env_mode": mode,
+                "start_url": url_var.get().strip(),
+            }
+            if mode == "reuse_account":
+                meta = reuse_map.get(reuse_var.get())
+                if not meta:
+                    err_lbl.configure(text="⚠️ 请选择要复用的已有页面")
+                    return
+                payload["reuse_account_id"] = meta[0]
+
+            submit_btn.configure(state="disabled", text="创建中...")
+
+            def _post():
+                try:
+                    _http_post("/api/accounts", payload=payload, timeout=5.0)
+                    st = _http_get("/api/status", timeout=3.0)
+
+                    def _ok():
+                        self.latest_data = st
+                        self._render()
+                        self._set_toast(f"已创建页面：{nm}")
+                        _close_dlg()
+
+                    self.root.after(0, _ok)
+                except Exception as exc:
+                    msg = str(exc)
+
+                    def _fail():
+                        if dlg.winfo_exists():
+                            err_lbl.configure(text=f"⚠️ {msg}")
+                            submit_btn.configure(state="normal", text="创建页面")
+
+                    self.root.after(0, _fail)
+
+            threading.Thread(target=_post, daemon=True).start()
+
+        submit_btn.configure(command=_do_submit)
+        dlg.after(80, name_entry.focus_force)
 
     def trigger_check_now(self) -> None:
         def _run():
@@ -598,6 +977,21 @@ class FloatingDock:
             )
             return
 
+        upd = d.get("update_info") or {}
+        has_upd = bool(upd.get("has_update") and upd.get("latest_version"))
+        if has_upd != self._has_update:
+            self._has_update = has_upd
+            if has_upd:
+                self._update_url = str(upd.get("release_url") or API_BASE)
+                self.update_bar.configure(text=f"⬆ 发现新版本 v{upd.get('latest_version')} · 点击前往更新")
+                self.update_bar.pack(fill="x", padx=10, pady=(2, 2), before=self.cards_container)
+            else:
+                self.update_bar.pack_forget()
+            self._layout_signature = None
+        elif has_upd:
+            self._update_url = str(upd.get("release_url") or API_BASE)
+            self.update_bar.configure(text=f"⬆ 发现新版本 v{upd.get('latest_version')} · 点击前往更新")
+
         self._rebuild_dynamic_cards(d)
 
         overall = d.get("overall", "warning")
@@ -609,6 +1003,12 @@ class FloatingDock:
         channels = d.get("channels") or {}
         for cid, widgets in self._ch_widgets.items():
             ch = channels.get(cid) or {}
+            if not widgets.get("managed", True):
+                listening = bool(ch.get("listening"))
+                widgets["dot"].configure(fg=COLORS["ok"] if listening else COLORS["warning"])
+                widgets["ip"].configure(text="本机端口在线" if listening else "端口未检测到")
+                widgets["delay"].configure(text="--")
+                continue
             widgets["dot"].configure(fg=self._status_color(ch.get("status", "unknown")))
             ip = ch.get("actual_ip") or ch.get("locked_ip") or "未知"
             tag = "🔒家宽" if ch.get("lock_mode") == "jp_residential" else "🔒"

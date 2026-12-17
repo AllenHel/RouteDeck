@@ -48,8 +48,13 @@ def get_group_info(ctrl_port: int, group: str) -> dict:
     return {"current": d.get("now"), "all": d.get("all", [])}
 
 
-def test_node_delay(ctrl_port: int, node_name: str, timeout_ms: int = 5000) -> int:
-    q = urllib.parse.quote(DELAY_TEST_URL, safe="")
+def test_node_delay(
+    ctrl_port: int,
+    node_name: str,
+    timeout_ms: int = 5000,
+    delay_url: str | None = None,
+) -> int:
+    q = urllib.parse.quote(str(delay_url or DELAY_TEST_URL), safe="")
     path = (
         "/proxies/"
         + urllib.parse.quote(node_name)
@@ -62,12 +67,17 @@ def test_node_delay(ctrl_port: int, node_name: str, timeout_ms: int = 5000) -> i
         return -1
 
 
-def test_all_delays(ctrl_port: int, group: str, timeout_ms: int = 5000) -> dict:
+def test_all_delays(
+    ctrl_port: int,
+    group: str,
+    timeout_ms: int = 5000,
+    delay_url: str | None = None,
+) -> dict:
     names = get_group_info(ctrl_port, group)["all"]
     if not names:
         return {}
     with ThreadPoolExecutor(max_workers=8) as ex:
-        delays = list(ex.map(lambda n: test_node_delay(ctrl_port, n, timeout_ms), names))
+        delays = list(ex.map(lambda n: test_node_delay(ctrl_port, n, timeout_ms, delay_url=delay_url), names))
     return dict(zip(names, delays))
 
 

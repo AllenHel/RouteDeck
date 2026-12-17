@@ -1,0 +1,689 @@
+# -*- coding: utf-8 -*-
+"""通用页面与节点通道配置管理单元测试与端到端 API 验证。"""
+
+import http.server
+import json
+from pathlib import Path
+import tempfile
+import threading
+import unittest
+from unittest.mock import patch
+import urllib.error
+import urllib.request
+import yaml
+
+from src import config, config_manager
+from src.guard_engine import GuardEngine
+from src.server import make_handler
+
+
+class TestProxyUriAndPorts(unittest.TestCase):
+    def test_parse_proxy_uri_variants(self):
+        p1 = config_manager.parse_proxy_uri("http://alice:s3cr3t@198.51.100.10:8080")
+        self.assertEqual(p1["type"], "http")
+        self.assertEqual(p1["server"], "198.51.100.10")
+        self.assertEqual(p1["port"], 8080)
+        self.assertEqual(p1["username"], "alice")
+        self.assertEqual(p1["password"], "s3cr3t")
+        self.assertFalse(p1["tls"])
+
+        p2 = config_manager.parse_proxy_uri("https://bob:pass2@proxy.example.com:8443")
+        self.assertEqual(p2["type"], "http")
+        self.assertTrue(p2["tls"])
+
+        p3 = config_manager.parse_proxy_uri("socks5h://u1:p1@198.51.100.20:1080")
+        self.assertEqual(p3["type"], "socks5")
+        self.assertEqual(p3["port"], 1080)
+
+        p4 = config_manager.parse_proxy_uri("198.51.100.30:3128:user4:pass4")
+        self.assertEqual(p4["type"], "http")
+        self.assertEqual(p4["username"], "user4")
+        self.assertEqual(p4["password"], "pass4")
+
+        p5 = config_manager.parse_proxy_uri("198.51.100.31:9000")
+        self.assertEqual(p5["server"], "198.51.100.31")
+        self.assertEqual(p5["port"], 9000)
+        self.assertEqual(p5["username"], "")
+
+    def test_parse_proxy_uri_invalid(self):
+        with self.assertRaises(ValueError):
+            config_manager.parse_proxy_uri("")
+        with self.assertRaises(ValueError):
+            config_manager.parse_proxy_uri("ftp://198.51.100.1:21")
+        with self.assertRaises(ValueError):
+            config_manager.parse_proxy_uri("198.51.100.1:99999")
+
+    def test_allocate_free_port_skips_reserved_and_used(self):
+        used = {7893, 7894}
+        p = config_manager.allocate_free_port(7893, used, port_avail_fn=lambda _: True)
+        self.assertEqual(p, 7895)
+
+        p_res = config_manager.allocate_free_port(8082, set(), port_avail_fn=lambda _: True)
+        self.assertEqual(p_res, 8084)
+
+
+class TestConfigManagerCrudAndGuard(unittest.TestCase):
+    def setUp(self):
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp_dir.name)
+        self.cfg_file = self.root / "config.local.json"
+        self.rt_dir = self.root / "runtime"
+        self.profiles_base = self.root / "ChromeProfiles"
+        self.clash_dir = self.root / "clash"
+        (self.clash_dir / "profiles").mkdir(parents=True, exist_ok=True)
+        (self.clash_dir / "profiles.yaml").write_text(
+            yaml.safe_dump(
+                {
+                    "current": "u1",
+                    "items": [{"uid": "u1", "name": "DemoSub", "file": "sub1.yaml"}],
+                },
+                allow_unicode=True,
+            ),
+            encoding="utf-8",
+        )
+        (self.clash_dir / "profiles" / "sub1.yaml").write_text(
+            yaml.safe_dump(
+                {
+                    "proxies": [
+                        {"name": "新加坡家宽-01", "type": "ss", "server": "203.0.113.1", "port": 443},
+                        {"name": "新加坡不可直连", "type": "ss", "server": "203.0.113.2", "port": 443},
+                        {"name": "日本家宽-01", "type": "ss", "server": "203.0.113.3", "port": 443},
+                    ]
+                },
+                allow_unicode=True,
+            ),
+            encoding="utf-8",
+        )
+        self.cfg_file.write_text(
+            json.dumps(
+                {
+                    "app_name": "ary-ProxyMax",
+                    "panel": {"host": "127.0.0.1", "port": 7788},
+                    "paths": {},
+                    "channels": [],
+                    "accounts": [],
+                    "subscription_sync": {},
+                    "health_checks": {},
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+
+        self.patches = [
+            patch.object(config, "LOCAL_CONFIG_FILE", self.cfg_file),
+            patch.object(config, "RUNTIME_DIR", self.rt_dir),
+            patch.object(config, "CLASH_VERGE_DIR", self.clash_dir),
+        ]
+        for p in self.patches:
+            p.start()
+        config.reload_runtime_config()
+
+    def tearDown(self):
+        for p in reversed(self.patches):
+            p.stop()
+        config.reload_runtime_config()
+        self.tmp_dir.cleanup()
+
+    def test_subscription_preview_and_channel_lifecycle(self):
+        prev = config_manager.preview_subscription_nodes(
+            profile_file="sub1.yaml",
+            include_all=["新加坡"],
+            include_any=[],
+            exclude_any=["不可直连"],
+            clash_dir=self.clash_dir,
+        )
+        self.assertTrue(prev["ok"])
+        self.assertEqual(prev["total"], 1)
+        self.assertEqual(prev["names"], ["新加坡家宽-01"])
+
+        res_sub = config_manager.create_channel(
+            {
+                "label": "新加坡专线",
+                "region": "新加坡",
+                "source_type": "subscription",
+                "profile_file": "sub1.yaml",
+                "include_all": ["新加坡"],
+                "exclude_any": ["不可直连"],
+            },
+            start_process=False,
+            config_file=self.cfg_file,
+            runtime_dir=self.rt_dir,
+            clash_dir=self.clash_dir,
+            port_avail_fn=lambda _: True,
+        )
+        self.assertTrue(res_sub["ok"])
+        ch = res_sub["channel"]
+        self.assertEqual(ch["source_type"], "subscription")
+        yaml_path = self.rt_dir / ch["id"] / "config.yaml"
+        self.assertTrue(yaml_path.is_file())
+        parsed_yaml = yaml.safe_load(yaml_path.read_text(encoding="utf-8"))
+        self.assertEqual(parsed_yaml["mixed-port"], ch["port"])
+        self.assertEqual([p["name"] for p in parsed_yaml["proxies"]], ["新加坡家宽-01"])
+
+    def test_manual_proxy_sanitized_and_account_protection(self):
+        res_mp = config_manager.create_channel(
+            {
+                "label": "美国静态独享",
+                "region": "美国",
+                "source_type": "manual_proxy",
+                "proxy_uri": "socks5://u_demo:pw_demo@198.51.100.50:1080",
+            },
+            start_process=False,
+            config_file=self.cfg_file,
+            runtime_dir=self.rt_dir,
+            port_avail_fn=lambda _: True,
+        )
+        self.assertTrue(res_mp["ok"])
+        ch_mp = res_mp["channel"]
+        self.assertTrue(ch_mp["manual_proxy_summary"]["has_password"])
+        self.assertNotIn("pw_demo", json.dumps(ch_mp))
+
+        res_loc = config_manager.create_channel(
+            {
+                "label": "本机日常",
+                "region": "通用",
+                "source_type": "local_port",
+                "port": 17892,
+            },
+            start_process=False,
+            config_file=self.cfg_file,
+        )
+        self.assertTrue(res_loc["ok"])
+        ch_loc = res_loc["channel"]
+
+        # 新建独立页面（自动补齐 https://）
+        res_pg1 = config_manager.create_account(
+            {
+                "name": "店铺后台",
+                "channel": ch_mp["id"],
+                "env_mode": "isolated",
+                "start_url": "example.com/shop",
+            },
+            config_file=self.cfg_file,
+            profiles_base_dir=self.profiles_base,
+            refresh_icons=False,
+        )
+        self.assertTrue(res_pg1["ok"])
+        acc1 = res_pg1["account"]
+        self.assertEqual(acc1["start_url"], "https://example.com/shop")
+        runtime_acc1 = next(a for a in config.ACCOUNTS if a["id"] == acc1["id"])
+        self.assertIn("https://example.com/shop", runtime_acc1["launch_args"])
+        acc1_dir = Path(acc1["user_data_dir"])
+        self.assertTrue(acc1_dir.is_dir())
+
+        # 复用同一环境走不同节点必须拦截
+        res_conflict = config_manager.create_account(
+            {
+                "name": "串线页面",
+                "channel": ch_loc["id"],
+                "env_mode": "reuse_account",
+                "reuse_account_id": acc1["id"],
+            },
+            config_file=self.cfg_file,
+            profiles_base_dir=self.profiles_base,
+            refresh_icons=False,
+        )
+        self.assertFalse(res_conflict["ok"])
+        self.assertIn("防串线", res_conflict["error"])
+
+        # 复用同一环境走相同节点允许通过
+        res_pg2 = config_manager.create_account(
+            {
+                "name": "店铺订单页",
+                "channel": ch_mp["id"],
+                "env_mode": "reuse_account",
+                "reuse_account_id": acc1["id"],
+                "start_url": "https://example.com/orders",
+            },
+            config_file=self.cfg_file,
+            profiles_base_dir=self.profiles_base,
+            refresh_icons=False,
+        )
+        self.assertTrue(res_pg2["ok"])
+        self.assertEqual(res_pg2["account"]["user_data_dir"], acc1["user_data_dir"])
+
+        # 删除仍有页面绑定的通道必须拦截
+        res_del_ch_blocked = config_manager.delete_channel(
+            ch_mp["id"], stop_process=False, config_file=self.cfg_file, runtime_dir=self.rt_dir
+        )
+        self.assertFalse(res_del_ch_blocked["ok"])
+        self.assertIn("店铺后台", res_del_ch_blocked["error"])
+
+        # 删除页面后，硬盘目录必须保留
+        res_del_1 = config_manager.delete_account(acc1["id"], config_file=self.cfg_file)
+        self.assertTrue(res_del_1["ok"])
+        self.assertTrue(acc1_dir.is_dir())
+        res_del_2 = config_manager.delete_account(res_pg2["account"]["id"], config_file=self.cfg_file)
+        self.assertTrue(res_del_2["ok"])
+
+        # 全部页面移除后允许删除通道
+        res_del_ch_ok = config_manager.delete_channel(
+            ch_mp["id"], stop_process=False, config_file=self.cfg_file, runtime_dir=self.rt_dir
+        )
+        self.assertTrue(res_del_ch_ok["ok"])
+
+    def test_guard_engine_reload_and_http_api_e2e(self):
+        state_file = self.root / "state.json"
+        engine = GuardEngine(
+            state_file=state_file,
+            channels=config.CHANNELS,
+            accounts=config.ACCOUNTS,
+            port_check_fn=lambda _: False,
+            log_fn=lambda _: None,
+        )
+
+        # 启动临时 HTTP 服务做端到端 API 验证
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), make_handler(engine))
+        port = server.server_address[1]
+        t = threading.Thread(target=server.serve_forever, daemon=True)
+        t.start()
+
+        def _req(method: str, path: str, body=None):
+            data = json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else None
+            headers = {"Content-Type": "application/json"} if body is not None else {}
+            r = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=data, method=method, headers=headers)
+            try:
+                with urllib.request.urlopen(r, timeout=5) as resp:
+                    return resp.status, json.loads(resp.read().decode("utf-8"))
+            except urllib.error.HTTPError as exc:
+                return exc.code, json.loads(exc.read().decode("utf-8"))
+
+        try:
+            st, data_opts = _req("GET", "/api/config/options")
+            self.assertEqual(st, 200)
+            self.assertTrue(data_opts["ok"])
+
+            st, parsed = _req("POST", "/api/proxy/parse", {"uri": "http://u:p@198.51.100.8:8080"})
+            self.assertEqual(st, 200)
+            self.assertEqual(parsed["proxy"]["port"], 8080)
+
+            st, ch_res = _req(
+                "POST",
+                "/api/channels",
+                {"label": "API测试通道", "region": "测试", "source_type": "local_port", "port": 18899},
+            )
+            self.assertEqual(st, 200)
+            ch_id = ch_res["channel"]["id"]
+            self.assertIn(ch_id, engine.get_snapshot()["channels"])
+
+            st, acc_res = _req(
+                "POST",
+                "/api/accounts",
+                {
+                    "name": "API测试页面",
+                    "channel": ch_id,
+                    "env_mode": "custom_dir",
+                    "user_data_dir": str(self.profiles_base / "api_page"),
+                    "start_url": "example.org",
+                },
+            )
+            self.assertEqual(st, 200)
+            acc_id = acc_res["account"]["id"]
+            self.assertEqual(acc_res["account"]["start_url"], "https://example.org")
+
+            st, upd_res = _req(
+                "PUT",
+                f"/api/accounts/{acc_id}",
+                {"name": "API测试页面改名", "channel": ch_id, "start_url": "https://example.net"},
+            )
+            self.assertEqual(st, 200)
+            self.assertEqual(upd_res["account"]["name"], "API测试页面改名")
+
+            st, del_acc = _req("DELETE", f"/api/accounts/{acc_id}")
+            self.assertEqual(st, 200)
+            self.assertTrue(del_acc["ok"])
+
+            st, del_ch = _req("DELETE", f"/api/channels/{ch_id}")
+            self.assertEqual(st, 200)
+            self.assertNotIn(ch_id, engine.get_snapshot()["channels"])
+        finally:
+            engine.stop()
+            server.shutdown()
+            server.server_close()
+
+    def test_remote_subscription_lifecycle_and_sanitized_proxies(self):
+        with self.assertRaises(ValueError):
+            config_manager.parse_subscription_yaml_bytes(b"dmxlc3M6Ly9ub3QteWFtbA==")
+
+        sample_yaml = yaml.safe_dump(
+            {
+                "proxies": [
+                    {
+                        "name": "台湾家宽-01",
+                        "type": "vless",
+                        "server": "203.0.113.10",
+                        "port": 443,
+                        "tls": True,
+                        "udp": True,
+                        "uuid": "00000000-0000-0000-0000-000000000001",
+                    },
+                    {
+                        "name": "香港专线-02",
+                        "type": "ss",
+                        "server": "203.0.113.11",
+                        "port": 8388,
+                        "password": "demo_pass_value",
+                    },
+                ]
+            },
+            allow_unicode=True,
+        ).encode("utf-8")
+
+        res_add = config_manager.create_remote_subscription(
+            {"name": "机场A", "url": "https://sub.example.com/clash.yaml", "fetch_mode": "direct"},
+            fetch_now=True,
+            fetch_fn=lambda _u, _m, _p: sample_yaml,
+            config_file=self.cfg_file,
+            runtime_dir=self.rt_dir,
+        )
+        self.assertTrue(res_add["ok"])
+        sub_obj = res_add["subscription"]
+        sub_ref = sub_obj["ref"]
+        self.assertEqual(sub_obj["proxy_count"], 2)
+
+        all_subs = config_manager.list_all_subscriptions(
+            clash_dir=self.clash_dir, config_file=self.cfg_file, runtime_dir=self.rt_dir
+        )
+        refs = [s["ref"] for s in all_subs["subscriptions"]]
+        self.assertIn("clash:sub1.yaml", refs)
+        self.assertIn(sub_ref, refs)
+
+        # 严格脱敏与关键词/协议筛选校验
+        listed = config_manager.list_subscription_proxies(
+            sub_ref, query="台湾", proto="vless", clash_dir=self.clash_dir, runtime_dir=self.rt_dir
+        )
+        self.assertTrue(listed["ok"])
+        self.assertEqual(listed["total"], 1)
+        item = listed["items"][0]
+        self.assertEqual(item["name"], "台湾家宽-01")
+        self.assertEqual(item["type"], "vless")
+        self.assertNotIn("server", item)
+        self.assertNotIn("uuid", item)
+        self.assertNotIn("password", item)
+
+        # 刷新、更新、删除清理缓存
+        res_ref = config_manager.refresh_subscription(
+            sub_ref,
+            fetch_fn=lambda _u, _m, _p: sample_yaml,
+            config_file=self.cfg_file,
+            runtime_dir=self.rt_dir,
+        )
+        self.assertTrue(res_ref["ok"])
+
+        res_upd = config_manager.update_remote_subscription(
+            sub_obj["id"],
+            {"name": "机场A改名", "fetch_mode": "proxy", "proxy_port": 7892},
+            fetch_now=False,
+            config_file=self.cfg_file,
+            runtime_dir=self.rt_dir,
+        )
+        self.assertTrue(res_upd["ok"])
+        self.assertEqual(res_upd["subscription"]["name"], "机场A改名")
+
+        cache_file = self.rt_dir / "subscriptions" / f"{sub_obj['id']}.yaml"
+        self.assertTrue(cache_file.is_file())
+        res_del = config_manager.delete_remote_subscription(
+            sub_obj["id"], config_file=self.cfg_file, runtime_dir=self.rt_dir
+        )
+        self.assertTrue(res_del["ok"])
+        self.assertFalse(cache_file.exists())
+
+    def test_selected_names_clash_settings_and_yaml_editor(self):
+        # 用勾选节点新建通道
+        res_ch = config_manager.create_channel(
+            {
+                "label": "极简Clash通道",
+                "region": "新加坡",
+                "source_type": "subscription",
+                "sub_ref": "clash:sub1.yaml",
+                "selected_names": ["新加坡家宽-01"],
+            },
+            start_process=False,
+            config_file=self.cfg_file,
+            runtime_dir=self.rt_dir,
+            clash_dir=self.clash_dir,
+            port_avail_fn=lambda _: True,
+        )
+        self.assertTrue(res_ch["ok"])
+        ch = res_ch["channel"]
+        ch_id = ch["id"]
+
+        # 绑定一个页面以验证改端口联动
+        res_pg = config_manager.create_account(
+            {"name": "新加坡页", "channel": ch_id, "env_mode": "isolated"},
+            config_file=self.cfg_file,
+            profiles_base_dir=self.profiles_base,
+            refresh_icons=False,
+        )
+        self.assertTrue(res_pg["ok"])
+        acc_id = res_pg["account"]["id"]
+
+        # 追加合并新节点
+        res_app = config_manager.apply_subscription_proxies_to_channel(
+            ch_id,
+            sub_ref="clash:sub1.yaml",
+            selected_names=["日本家宽-01"],
+            replace=False,
+            reload_running=False,
+            config_file=self.cfg_file,
+            runtime_dir=self.rt_dir,
+            clash_dir=self.clash_dir,
+        )
+        self.assertTrue(res_app["ok"])
+        self.assertEqual(res_app["total"], 2)
+
+        # 更新专业参数（含 DNS、模式与变更端口）
+        res_set = config_manager.update_channel_clash_settings(
+            ch_id,
+            {
+                "mixed_port": 17910,
+                "ctrl_port": 19110,
+                "mode": "global",
+                "allow_lan": True,
+                "ipv6": False,
+                "log_level": "info",
+                "delay_test_url": "http://cp.cloudflare.com/generate_204",
+                "dns": {
+                    "enable": True,
+                    "enhanced_mode": "fake-ip",
+                    "nameserver": "223.5.5.5, 1.1.1.1",
+                },
+            },
+            reload_running=False,
+            config_file=self.cfg_file,
+            runtime_dir=self.rt_dir,
+        )
+        self.assertTrue(res_set["ok"])
+        settings = res_set["settings"]
+        self.assertEqual(settings["mixed_port"], 17910)
+        self.assertEqual(settings["mode"], "global")
+        self.assertTrue(settings["allow_lan"])
+        self.assertTrue(settings["dns"]["enable"])
+        self.assertEqual(settings["proxy_count"], 2)
+
+        # 验证绑定页面端口自动同步到 17910
+        bound_acc = next(a for a in config.ACCOUNTS if a["id"] == acc_id)
+        self.assertEqual(bound_acc["port"], 17910)
+
+        # 非法 YAML 必须拦截且不覆盖
+        bad_yaml = config_manager.save_channel_raw_yaml(
+            ch_id,
+            "mixed-port: 17910\nexternal-controller: 127.0.0.1:19110\nproxies: []\n",
+            reload_running=False,
+            config_file=self.cfg_file,
+            runtime_dir=self.rt_dir,
+        )
+        self.assertFalse(bad_yaml["ok"])
+
+        raw_res = config_manager.get_channel_raw_yaml(
+            ch_id, config_file=self.cfg_file, runtime_dir=self.rt_dir
+        )
+        self.assertTrue(raw_res["ok"])
+        parsed = yaml.safe_load(raw_res["yaml_text"])
+        parsed["mode"] = "rule"
+        good_yaml = config_manager.save_channel_raw_yaml(
+            ch_id,
+            yaml.safe_dump(parsed, allow_unicode=True, sort_keys=False),
+            reload_running=False,
+            config_file=self.cfg_file,
+            runtime_dir=self.rt_dir,
+        )
+        self.assertTrue(good_yaml["ok"])
+        self.assertTrue((self.rt_dir / ch_id / "config.yaml.bak").is_file())
+
+    def test_floating_dock_menu_blocks_topmost_and_collapse(self):
+        from src.floating_dock import FloatingDock
+
+        dock = FloatingDock.__new__(FloatingDock)
+        dock._menu_open = True
+        dock._dialog_open = False
+        dock.pinned = False
+        dock.expanded = True
+        dock._collapse_job = None
+
+        called = {"topmost": 0, "geom": 0, "after": []}
+        dock._ensure_topmost = lambda: called.__setitem__("topmost", called["topmost"] + 1)
+        dock._apply_geometry = lambda expanded=False: called.__setitem__("geom", called["geom"] + 1)
+        dock._pointer_in_dock = lambda pad=4: False
+
+        class _DummyRoot:
+            def after(self, ms, fn):
+                called["after"].append(ms)
+                return "job1"
+
+        dock.root = _DummyRoot()
+        dock._topmost_tick()
+        dock._check_pointer_and_collapse()
+        self.assertEqual(called["topmost"], 0)
+        self.assertEqual(called["geom"], 0)
+
+        dock._menu_open = False
+        dock._topmost_tick()
+        dock._check_pointer_and_collapse()
+        self.assertEqual(called["topmost"], 1)
+        self.assertEqual(called["geom"], 1)
+
+
+class TestUpdater(unittest.TestCase):
+    def test_parse_semver(self):
+        from src import updater
+
+        self.assertEqual(updater.parse_semver("v1.2.0"), (1, 2, 0))
+        self.assertEqual(updater.parse_semver("1.3.2"), (1, 3, 2))
+        self.assertEqual(updater.parse_semver("v2.0.1-rc1"), (2, 0, 1))
+        self.assertEqual(updater.parse_semver("bad"), (0, 0, 0))
+
+    def test_check_for_updates_release_tag_fallback_and_errors(self):
+        from src import updater
+
+        # 1. Release 接口返回更高版本
+        res_new = updater.check_for_updates(
+            force=True,
+            current_version="1.2.0",
+            fetch_json_fn=lambda _u: {
+                "tag_name": "v1.3.0",
+                "html_url": "https://github.com/AllenHel/ary-ProxyMax/releases/tag/v1.3.0",
+                "body": "新增功能",
+            },
+        )
+        self.assertTrue(res_new["has_update"])
+        self.assertEqual(res_new["latest_version"], "1.3.0")
+        self.assertEqual(res_new["error"], "")
+
+        # 2. Release 返回 404 时自动兜底查 Tags
+        def _tag_only_fetch(url: str):
+            if url.endswith("/releases/latest"):
+                err = urllib.error.HTTPError(url, 404, "Not Found", {}, None)
+                raise err
+            return [{"name": "v1.1.0"}, {"name": "v1.2.5"}]
+
+        res_tag = updater.check_for_updates(
+            force=True, current_version="1.2.0", fetch_json_fn=_tag_only_fetch
+        )
+        self.assertTrue(res_tag["has_update"])
+        self.assertEqual(res_tag["latest_version"], "1.2.5")
+        self.assertTrue(res_tag["release_url"].endswith("/v1.2.5"))
+
+        # 3. 已是最新版
+        res_same = updater.check_for_updates(
+            force=True,
+            current_version="1.2.0",
+            fetch_json_fn=lambda _u: {"tag_name": "v1.2.0"},
+        )
+        self.assertFalse(res_same["has_update"])
+
+        # 4. 网络异常优雅降级
+        def _fail_fetch(_u: str):
+            raise OSError("network timeout")
+
+        res_err = updater.check_for_updates(
+            force=True, current_version="1.2.0", fetch_json_fn=_fail_fetch
+        )
+        self.assertFalse(res_err["has_update"])
+        self.assertIn("检查更新失败", res_err["error"])
+
+    def test_status_and_update_endpoint_and_menubar_summary(self):
+        from src import updater
+        from src.mac_menubar import format_menubar_summary
+
+        engine = GuardEngine(
+            channels=config.CHANNELS,
+            accounts=config.ACCOUNTS,
+            port_check_fn=lambda _: False,
+            log_fn=lambda _: None,
+        )
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), make_handler(engine))
+        port = server.server_address[1]
+        t = threading.Thread(target=server.serve_forever, daemon=True)
+        t.start()
+        try:
+            with patch.object(
+                updater,
+                "check_for_updates",
+                return_value={
+                    "checked": True,
+                    "current_version": "1.2.0",
+                    "latest_version": "1.4.0",
+                    "has_update": True,
+                    "release_url": "https://github.com/AllenHel/ary-ProxyMax/releases/tag/v1.4.0",
+                    "release_notes": "test",
+                    "checked_at": "2026-12-17 11:00:00",
+                    "error": "",
+                },
+            ):
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/update/check", data=b"{}", method="POST"
+                )
+                with urllib.request.urlopen(req, timeout=5) as resp:
+                    self.assertEqual(resp.status, 200)
+                    chk_data = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(chk_data["has_update"])
+
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/status", timeout=5) as resp:
+                st_data = json.loads(resp.read().decode("utf-8"))
+            self.assertEqual(st_data["version"], config.APP_VERSION)
+            self.assertIn("update_info", st_data)
+
+            summary = format_menubar_summary(
+                {
+                    "overall_status": "ok",
+                    "channels": {},
+                    "accounts": [],
+                    "update_info": {
+                        "has_update": True,
+                        "latest_version": "1.4.0",
+                        "release_url": "https://example.com",
+                    },
+                }
+            )
+            self.assertTrue(summary["update_info"]["has_update"])
+            self.assertEqual(summary["update_info"]["latest_version"], "1.4.0")
+        finally:
+            engine.stop()
+            server.shutdown()
+            server.server_close()
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -750,3 +750,89 @@ class GuardEngine:
 
     def stop(self) -> None:
         self._stop_event.set()
+
+    def reload_from_config(self) -> None:
+        """从最新原地更新的 CHANNELS / ACCOUNTS 同步守卫快照并异步探测新通道。"""
+        has_new_managed = False
+        with self._lock:
+            stale_cids = [cid for cid in list(self._snapshots) if cid not in self.channels]
+            for cid in stale_cids:
+                self._snapshots.pop(cid, None)
+                self._fail_counts.pop(cid, None)
+
+            channels_state = self._persistent.setdefault("channels", {})
+            for cid, ch in self.channels.items():
+                if not ch.get("managed"):
+                    snap = self._snapshots.get(cid)
+                    if snap is None:
+                        self._snapshots[cid] = {
+                            "id": cid,
+                            "label": ch["label"],
+                            "region": ch["region"],
+                            "port": ch["port"],
+                            "managed": False,
+                            "listening": False,
+                            "status": "unknown",
+                            "message": "等待首轮检测",
+                        }
+                    else:
+                        snap["label"] = ch["label"]
+                        snap["region"] = ch["region"]
+                        snap["port"] = ch["port"]
+                        snap["managed"] = False
+                else:
+                    saved = channels_state.setdefault(
+                        cid,
+                        {
+                            "locked_ip": ch.get("default_locked_ip") or None,
+                            "lock_mode": ch.get("default_lock_mode", "strict_ip"),
+                            "last_node": None,
+                            "last_ip_info": {},
+                        },
+                    )
+                    lock_mode = saved.get("lock_mode") or ch.get("default_lock_mode", "strict_ip")
+                    snap = self._snapshots.get(cid)
+                    if snap is None:
+                        has_new_managed = True
+                        self._fail_counts[cid] = 0
+                        self._snapshots[cid] = {
+                            "id": cid,
+                            "label": ch["label"],
+                            "region": ch["region"],
+                            "port": ch["port"],
+                            "ctrl_port": ch["ctrl_port"],
+                            "group": ch["group"],
+                            "managed": True,
+                            "listening": False,
+                            "current_node": saved.get("last_node") or "",
+                            "nodes": [],
+                            "delay_ms": -1,
+                            "actual_ip": None,
+                            "ip_info": saved.get("last_ip_info") or {},
+                            "locked_ip": saved.get("locked_ip") or ch.get("default_locked_ip"),
+                            "lock_mode": lock_mode,
+                            "lock_mode_label": "动态真家宽锁区" if lock_mode == "jp_residential" else "严锁单 IP",
+                            "supports_residential_mode": bool(ch.get("trusted_country")),
+                            "ip_matched": None,
+                            "fail_count": 0,
+                            "status": "unknown",
+                            "message": "等待首轮检测",
+                            "updated_at": None,
+                        }
+                    else:
+                        snap["label"] = ch["label"]
+                        snap["region"] = ch["region"]
+                        snap["port"] = ch["port"]
+                        snap["ctrl_port"] = ch["ctrl_port"]
+                        snap["group"] = ch["group"]
+                        snap["managed"] = True
+                        snap["supports_residential_mode"] = bool(ch.get("trusted_country"))
+                        self._fail_counts.setdefault(cid, 0)
+
+            notes = self._persistent.setdefault("account_notes", {})
+            for aid in self._chrome_account_ids():
+                notes.setdefault(aid, "")
+            self._save_state()
+
+        if has_new_managed:
+            threading.Thread(target=self.run_once, daemon=True).start()

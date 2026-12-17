@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """通用配置加载器（优先读取本地私有 config.local.json，缺失时回退 config.example.json）。"""
 
+import copy
 from datetime import datetime
 import json
 import os
@@ -23,6 +24,11 @@ LOCAL_CONFIG_FILE = BASE_DIR / "config.local.json"
 EXAMPLE_CONFIG_FILE = BASE_DIR / "config.example.json"
 STATE_FILE = BASE_DIR / "state.json"
 LOG_FILE = LOGS_DIR / "guard.log"
+
+APP_VERSION = "1.2.0"
+GITHUB_REPO = "AllenHel/ary-ProxyMax"
+GITHUB_RELEASES_URL = f"https://github.com/{GITHUB_REPO}/releases"
+UPDATE_CHECK_TTL_SEC = 6 * 3600
 
 
 def _expand_path(raw: str) -> Path | None:
@@ -137,6 +143,74 @@ def _load_raw_config() -> tuple[dict, bool]:
     return {}, True
 
 
+_CFG_LOCK = threading.RLock()
+_LOG_LOCK = threading.Lock()
+
+
+def normalize_start_url(raw: str | None) -> str:
+    """规范化页面默认启动网址：自动补齐 https:// 协议头。"""
+    s = str(raw or "").strip()
+    if not s:
+        return ""
+    if "://" not in s:
+        return f"https://{s}"
+    return s
+
+
+def _build_runtime_structures(raw_cfg: dict) -> tuple[dict[str, dict], list[dict], dict, dict]:
+    """将原始配置字典转换为运行时所需的通道、页面及规则结构。"""
+    channels_out: dict[str, dict] = {}
+    for item in raw_cfg.get("channels") or []:
+        cid = str(item.get("id") or "").strip()
+        if not cid:
+            continue
+        ch = dict(item)
+        if not ch.get("source_type"):
+            if not ch.get("managed"):
+                ch["source_type"] = "local_port"
+            elif ch.get("manual_proxy"):
+                ch["source_type"] = "manual_proxy"
+            else:
+                ch["source_type"] = "subscription"
+        if ch.get("managed"):
+            cfg_rel = str(ch.get("config_path") or f"runtime/{cid}/config.yaml")
+            cfg_p = Path(os.path.expandvars(cfg_rel))
+            if not cfg_p.is_absolute():
+                cfg_p = BASE_DIR / cfg_p
+            ch["config_path"] = cfg_p
+            ch["runtime_dir"] = cfg_p.parent
+        channels_out[cid] = ch
+
+    accounts_out: list[dict] = []
+    for raw_acc in raw_cfg.get("accounts") or []:
+        acc = dict(raw_acc)
+        if acc.get("user_data_dir"):
+            acc["user_data_dir"] = os.path.expanduser(os.path.expandvars(str(acc["user_data_dir"])))
+        start_url = normalize_start_url(acc.get("start_url"))
+        if start_url:
+            acc["start_url"] = start_url
+        else:
+            acc.pop("start_url", None)
+
+        if acc.get("kind") == "chrome" and not acc.get("launch_args"):
+            args: list[str] = []
+            if acc.get("user_data_dir"):
+                args.append(f"--user-data-dir={acc['user_data_dir']}")
+            elif acc.get("profile_dir"):
+                args.append(f"--profile-directory={acc['profile_dir']}")
+            if acc.get("port"):
+                args.append(f"--proxy-server=http://127.0.0.1:{acc['port']}")
+            args.extend(["--no-first-run", "--no-default-browser-check"])
+            if start_url:
+                args.append(start_url)
+            acc["launch_args"] = args
+        accounts_out.append(acc)
+
+    sub_sync = copy.deepcopy(raw_cfg.get("subscription_sync") or {})
+    health_cfg = copy.deepcopy(raw_cfg.get("health_checks") or {})
+    return channels_out, accounts_out, sub_sync, health_cfg
+
+
 _RAW_CFG, USING_EXAMPLE_CONFIG = _load_raw_config()
 APP_NAME = str(_RAW_CFG.get("app_name") or "ary-ProxyMax")
 
@@ -155,42 +229,44 @@ DEFAULT_CHROME_USER_DATA = _detect_chrome_user_data(
     str(_paths.get("default_chrome_user_data") or "")
 )
 
-CHANNELS: dict[str, dict] = {}
-for item in _RAW_CFG.get("channels") or []:
-    cid = str(item.get("id") or "").strip()
-    if not cid:
-        continue
-    ch = dict(item)
-    if ch.get("managed"):
-        cfg_rel = str(ch.get("config_path") or f"runtime/{cid}/config.yaml")
-        cfg_p = Path(os.path.expandvars(cfg_rel))
-        if not cfg_p.is_absolute():
-            cfg_p = BASE_DIR / cfg_p
-        ch["config_path"] = cfg_p
-        ch["runtime_dir"] = cfg_p.parent
-    CHANNELS[cid] = ch
+CHANNELS, ACCOUNTS, SUBSCRIPTION_SYNC, HEALTH_CHECK_CFG = _build_runtime_structures(_RAW_CFG)
 
-ACCOUNTS: list[dict] = []
-for raw_acc in _RAW_CFG.get("accounts") or []:
-    acc = dict(raw_acc)
-    if acc.get("user_data_dir"):
-        acc["user_data_dir"] = os.path.expanduser(os.path.expandvars(str(acc["user_data_dir"])))
-    if acc.get("kind") == "chrome" and not acc.get("launch_args"):
-        args: list[str] = []
-        if acc.get("user_data_dir"):
-            args.append(f"--user-data-dir={acc['user_data_dir']}")
-        elif acc.get("profile_dir"):
-            args.append(f"--profile-directory={acc['profile_dir']}")
-        if acc.get("port"):
-            args.append(f"--proxy-server=http://127.0.0.1:{acc['port']}")
-        args.extend(["--no-first-run", "--no-default-browser-check"])
-        acc["launch_args"] = args
-    ACCOUNTS.append(acc)
 
-SUBSCRIPTION_SYNC: dict = _RAW_CFG.get("subscription_sync") or {}
-HEALTH_CHECK_CFG: dict = _RAW_CFG.get("health_checks") or {}
+def get_raw_config_copy() -> dict:
+    """线程安全地返回当前原始配置字典的深拷贝。"""
+    with _CFG_LOCK:
+        return copy.deepcopy(_RAW_CFG)
 
-_LOG_LOCK = threading.Lock()
+
+def reload_runtime_config(
+    raw_cfg: dict | None = None,
+    using_example: bool | None = None,
+) -> dict:
+    """原地热重载模块级 CHANNELS / ACCOUNTS / SUBSCRIPTION_SYNC / HEALTH_CHECK_CFG。"""
+    global _RAW_CFG, USING_EXAMPLE_CONFIG
+    with _CFG_LOCK:
+        if raw_cfg is None:
+            loaded_cfg, loaded_example = _load_raw_config()
+        else:
+            loaded_cfg = copy.deepcopy(raw_cfg)
+            loaded_example = bool(using_example) if using_example is not None else False
+
+        channels_new, accounts_new, sub_new, health_new = _build_runtime_structures(loaded_cfg)
+
+        CHANNELS.clear()
+        CHANNELS.update(channels_new)
+
+        ACCOUNTS[:] = accounts_new
+
+        SUBSCRIPTION_SYNC.clear()
+        SUBSCRIPTION_SYNC.update(sub_new)
+
+        HEALTH_CHECK_CFG.clear()
+        HEALTH_CHECK_CFG.update(health_new)
+
+        _RAW_CFG = loaded_cfg
+        USING_EXAMPLE_CONFIG = loaded_example
+        return copy.deepcopy(_RAW_CFG)
 
 
 def append_log(message: str) -> None:
