@@ -1006,9 +1006,40 @@ def create_channel(
             return {"ok": True, "channel": _sanitized_channel_dict(new_ch, {})}
 
         # 托管通道（subscription / manual_proxy）
-        port = allocate_free_port(7893, used_ports, port_avail_fn=port_avail_fn)
+        avail_checker = port_avail_fn or (lambda p: not is_port_listening(p))
+        raw_port = payload.get("port")
+        if raw_port is not None and str(raw_port).strip() != "":
+            try:
+                port = _validate_port(raw_port)
+            except ValueError as exc:
+                return {"ok": False, "error": f"本地代理端口无效：{exc}"}
+            if port in RESERVED_PORTS:
+                return {"ok": False, "error": f"端口 {port} 为系统保留端口，请更换"}
+            if port in used_ports:
+                return {"ok": False, "error": f"端口 {port} 已被已有通道占用，请更换"}
+            if not avail_checker(port):
+                return {"ok": False, "error": f"本地端口 {port} 已被其他程序占用，请换一个端口"}
+        else:
+            port = allocate_free_port(7893, used_ports, port_avail_fn=port_avail_fn)
         used_ports.add(port)
-        ctrl_port = allocate_free_port(9093, used_ports, port_avail_fn=port_avail_fn)
+
+        raw_ctrl = payload.get("ctrl_port")
+        if raw_ctrl is not None and str(raw_ctrl).strip() != "":
+            try:
+                ctrl_port = _validate_port(raw_ctrl)
+            except ValueError as exc:
+                return {"ok": False, "error": f"控制端口无效：{exc}"}
+            if ctrl_port == port:
+                return {"ok": False, "error": "控制端口与本地代理端口不能相同"}
+            if ctrl_port in RESERVED_PORTS:
+                return {"ok": False, "error": f"控制端口 {ctrl_port} 为系统保留端口，请更换"}
+            if ctrl_port in used_ports:
+                return {"ok": False, "error": f"控制端口 {ctrl_port} 已被已有通道占用，请更换"}
+            if not avail_checker(ctrl_port):
+                return {"ok": False, "error": f"控制端口 {ctrl_port} 已被其他程序占用，请换一个端口"}
+        else:
+            ctrl_port = allocate_free_port(9093, used_ports, port_avail_fn=port_avail_fn)
+        used_ports.add(ctrl_port)
         group = ch_id.upper()
         rel_cfg_path = f"runtime/{ch_id}/config.yaml"
         lock_mode = str(payload.get("default_lock_mode") or "strict_ip")

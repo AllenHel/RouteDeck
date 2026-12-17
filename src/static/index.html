@@ -334,7 +334,7 @@
   <div class="topbar">
     <div class="brand">
       <h1>ary-ProxyMax 总控台</h1>
-      <span id="ver-badge" class="ver-badge" onclick="checkUpdateNow()" title="点击检查最新版本">v1.2.1</span>
+      <span id="ver-badge" class="ver-badge" onclick="checkUpdateNow()" title="点击检查最新版本">v1.2.2</span>
       <span id="overall-pill" class="pill ok"><span class="dot"></span><span id="overall-text">检查中...</span></span>
       <div class="view-tabs">
         <button id="vtab-dashboard" class="view-tab active" onclick="switchMainView('dashboard')">总控看板</button>
@@ -475,7 +475,8 @@
         <div style="border-top:1px solid var(--border);padding-top:10px;display:flex;flex-direction:column;gap:8px;">
           <div class="inline-group" style="margin-bottom:0;">
             <input type="text" id="clash-new-ch-name" class="clash-input" style="margin-bottom:0;" placeholder="新通道名称（如：新加坡专线）">
-            <input type="text" id="clash-new-ch-region" class="clash-input" style="margin-bottom:0;max-width:120px;" placeholder="地区（可选）">
+            <input type="text" id="clash-new-ch-region" class="clash-input" style="margin-bottom:0;max-width:110px;" placeholder="地区（可选）">
+            <input type="number" id="clash-new-ch-port" class="clash-input" min="1" max="65535" style="margin-bottom:0;max-width:125px;" placeholder="端口(留空自动)">
             <button class="primary" onclick="createChannelFromPickedNodes()">用勾选新建通道</button>
           </div>
           <div class="inline-group" style="margin-bottom:0;">
@@ -744,6 +745,17 @@
       <div>
         <span class="field-lbl">显示地区（选填）</span>
         <input type="text" id="nd-region" placeholder="例如：新加坡 / 美国">
+      </div>
+    </div>
+
+    <div id="nd-custom-ports-row" class="field-row">
+      <div>
+        <span class="field-lbl">本地代理端口（选填，留空自动分配）</span>
+        <input type="number" id="nd-custom-port" min="1" max="65535" placeholder="例如：7895">
+      </div>
+      <div>
+        <span class="field-lbl">控制端口（选填，留空自动分配）</span>
+        <input type="number" id="nd-custom-ctrl-port" min="1" max="65535" placeholder="例如：9095">
       </div>
     </div>
 
@@ -1637,6 +1649,10 @@ function switchNodeTab(srcType) {
   ["subscription", "manual_proxy", "local_port"].forEach(k => {
     document.getElementById("nd-sec-" + k).style.display = k === srcType ? "block" : "none";
   });
+  const portRow = document.getElementById("nd-custom-ports-row");
+  if (portRow) {
+    portRow.style.display = (!editingNodeId && srcType !== "local_port") ? "grid" : "none";
+  }
 }
 
 async function openNodeModal(chId = null) {
@@ -1669,6 +1685,8 @@ async function openNodeModal(chId = null) {
 
     document.getElementById("nd-label").value = existing.label || "";
     document.getElementById("nd-region").value = existing.region || "";
+    document.getElementById("nd-custom-port").value = "";
+    document.getElementById("nd-custom-ctrl-port").value = "";
     const rule = existing.rule || {};
     if (existing.profile_file) subSel.value = existing.profile_file;
     document.getElementById("nd-inc-all").value = (rule.include_all || []).join(", ");
@@ -1691,6 +1709,8 @@ async function openNodeModal(chId = null) {
     switchNodeTab("subscription");
     document.getElementById("nd-label").value = "";
     document.getElementById("nd-region").value = "";
+    document.getElementById("nd-custom-port").value = "";
+    document.getElementById("nd-custom-ctrl-port").value = "";
     document.getElementById("nd-inc-all").value = "";
     document.getElementById("nd-inc-any").value = "";
     document.getElementById("nd-exc-any").value = "";
@@ -1792,6 +1812,12 @@ async function saveNodeConfig() {
     payload.keep_password = true;
   } else {
     payload.port = document.getElementById("nd-local-port").value;
+  }
+  if (!editingNodeId && activeNodeTab !== "local_port") {
+    const cPort = document.getElementById("nd-custom-port").value.trim();
+    const cCtrl = document.getElementById("nd-custom-ctrl-port").value.trim();
+    if (cPort) payload.port = cPort;
+    if (cCtrl) payload.ctrl_port = cCtrl;
   }
 
   btn.disabled = true; btn.textContent = "保存中...";
@@ -2145,20 +2171,24 @@ async function createChannelFromPickedNodes() {
   const label = document.getElementById("clash-new-ch-name").value.trim();
   if (!label) return showToast("请填写新通道名称");
   const region = document.getElementById("clash-new-ch-region").value.trim() || label;
+  const customPort = document.getElementById("clash-new-ch-port").value.trim();
+  const bodyObj = {
+    label,
+    region,
+    source_type: "subscription",
+    sub_ref: selectedSubRef,
+    selected_names: Array.from(pickedProxyNames),
+  };
+  if (customPort) bodyObj.port = customPort;
   try {
     const res = await fetchJson("/api/channels", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        label,
-        region,
-        source_type: "subscription",
-        sub_ref: selectedSubRef,
-        selected_names: Array.from(pickedProxyNames),
-      }),
+      body: JSON.stringify(bodyObj),
     });
     document.getElementById("clash-new-ch-name").value = "";
     document.getElementById("clash-new-ch-region").value = "";
+    document.getElementById("clash-new-ch-port").value = "";
     showToast(`已创建通道「${res.channel.label}」（端口 ${res.channel.port}）`);
     await refresh();
     await loadChannelClashPanel();
