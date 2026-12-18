@@ -368,7 +368,7 @@
     <div class="topbar-main">
       <div class="brand">
         <h1>RouteDeck 总控台</h1>
-        <span id="ver-badge" class="ver-badge" onclick="checkUpdateNow()" title="点击检查最新版本">v1.3.0</span>
+        <span id="ver-badge" class="ver-badge" onclick="checkUpdateNow()" title="点击检查最新版本">v1.3.1</span>
         <span id="overall-pill" class="pill ok"><span class="dot"></span><span id="overall-text">检查中...</span></span>
         <div class="view-tabs">
           <button id="vtab-dashboard" class="view-tab active" onclick="switchMainView('dashboard')">总控看板</button>
@@ -393,9 +393,9 @@
           <button class="mini-btn" id="tr-gh-btn" onclick="openReleaseUrl()">GitHub</button>
         </div>
       </div>
-      <div id="tr-body" class="tr-body">当前版本 v1.3.0，点击「检查更新」或「全文」查看详细更新说明。</div>
+      <div id="tr-body" class="tr-body">当前版本 v1.3.1，点击「检查更新」或「全文」查看详细更新说明。</div>
       <div class="tr-meta">
-        <span id="tr-meta-txt">当前 v1.3.0</span>
+        <span id="tr-meta-txt">当前 v1.3.1</span>
         <button id="tr-copy-btn" class="mini-btn" style="display:none;" onclick="copyGitPullCmd()">复制 git pull</button>
       </div>
     </div>
@@ -1024,7 +1024,7 @@ function render() {
     `最近巡检：${state.last_checked_at || "--"}`;
 
   // 版本徽章、顶栏右侧更新说明卡与更新提醒横幅
-  const curVer = state.version || "1.3.0";
+  const curVer = state.version || "1.3.1";
   const upd = state.update_info || {};
   currentReleaseUrl = upd.release_url || "https://github.com/AllenHel/RouteDeck/releases";
   const verBadge = document.getElementById("ver-badge");
@@ -2646,7 +2646,7 @@ function openReleaseNotesModal() {
     ? `发现新版本 v${upd.latest_version}`
     : "版本更新说明";
   document.getElementById("rn-meta").textContent =
-    `当前版本：v${(state && state.version) || "1.3.0"} · 检查时间：${upd.checked_at || "--"}`;
+    `当前版本：v${(state && state.version) || "1.3.1"} · 检查时间：${upd.checked_at || "--"}`;
   document.getElementById("rn-body").textContent =
     (upd.release_notes || "").trim() || "暂无详细更新说明，可前往 GitHub Releases 页面查看完整发布记录。";
   document.getElementById("release-notes-modal").classList.add("show");
@@ -2688,7 +2688,7 @@ async function checkUpdateNow() {
     } else if (res.has_update) {
       showToast(`发现新版本 v${res.latest_version}，点击顶部横幅前往更新`);
     } else {
-      showToast(`当前已是最新版本（v${res.current_version || "1.3.0"}）`);
+      showToast(`当前已是最新版本（v${res.current_version || "1.3.1"}）`);
     }
   } catch (e) {
     showToast("检查更新失败：" + e.message);
