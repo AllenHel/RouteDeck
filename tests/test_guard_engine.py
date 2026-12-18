@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 import yaml
 
-from src.clash_client import _merge_proxies, filter_subscription_proxies, sync_from_clash_verge
+from src.clash_client import _merge_proxies, filter_subscription_proxies, switch_node, sync_from_clash_verge
 from src.guard_engine import (
     GuardEngine,
     get_same_family_candidates,
@@ -512,6 +512,24 @@ class TestSubscriptionAndExample(unittest.TestCase):
                 ["【1.5x】中转|美国Frontier家宽-02🇺🇸"],
             )
             self.assertEqual(us_after["proxy-groups"][0]["proxies"], ["【1.5x】中转|美国Frontier家宽-02🇺🇸"])
+
+    def test_switch_node_closes_stale_connections(self):
+        with patch("src.clash_client.api_put") as mock_put, \
+             patch("src.clash_client.close_all_connections", return_value=True) as mock_close, \
+             patch("src.clash_client.get_group_info", return_value={"current": "新节点", "all": ["新节点"]}) as mock_grp:
+            res = switch_node(9093, "JP", "新节点")
+            self.assertEqual(res["current"], "新节点")
+            mock_put.assert_called_once_with(9093, "/proxies/JP", {"name": "新节点"})
+            mock_close.assert_called_once_with(9093)
+            mock_grp.assert_called_once_with(9093, "JP")
+
+            mock_put.reset_mock()
+            mock_close.reset_mock()
+            mock_grp.reset_mock()
+            switch_node(9093, "JP", "旧节点", close_connections=False)
+            mock_put.assert_called_once()
+            mock_close.assert_not_called()
+            mock_grp.assert_called_once()
 
     def test_example_config_valid_and_clean(self):
         ex_path = Path(__file__).resolve().parent.parent / "config.example.json"

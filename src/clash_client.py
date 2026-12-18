@@ -43,6 +43,21 @@ def api_put(ctrl_port: int, path: str, payload: dict, timeout: float = 8.0) -> d
         return json.loads(raw) if raw else {}
 
 
+def api_delete(ctrl_port: int, path: str, timeout: float = 5.0) -> bool:
+    req = urllib.request.Request(_ctrl_base(ctrl_port) + path, method="DELETE")
+    with _DIRECT_OPENER.open(req, timeout=timeout) as resp:
+        resp.read()
+    return True
+
+
+def close_all_connections(ctrl_port: int, timeout: float = 5.0) -> bool:
+    """关闭指定独立 Mihomo 实例上遗留的旧连接，确保切换节点后长连接立即切到新出口。"""
+    try:
+        return api_delete(ctrl_port, "/connections", timeout=timeout)
+    except Exception:
+        return False
+
+
 def get_group_info(ctrl_port: int, group: str) -> dict:
     d = api_get(ctrl_port, "/proxies/" + urllib.parse.quote(group))
     return {"current": d.get("now"), "all": d.get("all", [])}
@@ -81,8 +96,15 @@ def test_all_delays(
     return dict(zip(names, delays))
 
 
-def switch_node(ctrl_port: int, group: str, node_name: str) -> dict:
+def switch_node(
+    ctrl_port: int,
+    group: str,
+    node_name: str,
+    close_connections: bool = True,
+) -> dict:
     api_put(ctrl_port, "/proxies/" + urllib.parse.quote(group), {"name": node_name})
+    if close_connections:
+        close_all_connections(ctrl_port)
     return get_group_info(ctrl_port, group)
 
 
