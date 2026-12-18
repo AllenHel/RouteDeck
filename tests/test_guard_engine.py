@@ -5,8 +5,10 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
+import yaml
 
-from src.clash_client import _merge_proxies, filter_subscription_proxies
+from src.clash_client import _merge_proxies, filter_subscription_proxies, sync_from_clash_verge
 from src.guard_engine import (
     GuardEngine,
     get_same_family_candidates,
@@ -428,6 +430,88 @@ class TestSubscriptionAndExample(unittest.TestCase):
         self.assertEqual(len(merged), 3)
         self.assertEqual(added, ["新增家宽"])
         self.assertEqual(merged[1]["port"], 443)
+
+    def test_sync_from_clash_verge_prunes_dirty_nodes(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            clash_dir = root / "clash"
+            profiles_dir = clash_dir / "profiles"
+            profiles_dir.mkdir(parents=True)
+            (clash_dir / "profiles.yaml").write_text(
+                yaml.safe_dump({
+                    "current": "u1",
+                    "items": [{"uid": "u1", "name": "苏菲家宽", "file": "sub.yaml"}],
+                }, allow_unicode=True),
+                encoding="utf-8",
+            )
+            (profiles_dir / "sub.yaml").write_text(
+                yaml.safe_dump({
+                    "proxies": [
+                        {"name": "【1.5x】中转|日本NTT家宽🇯🇵", "type": "vless", "server": "1.1.1.1", "port": 443},
+                        {"name": "【1.5x】中转|日本樱花🇯🇵", "type": "vless", "server": "2.2.2.2", "port": 443},
+                        {"name": "【1.5x】中转|美国Frontier家宽-02🇺🇸", "type": "vless", "server": "3.3.3.3", "port": 443},
+                        {"name": "【1.5x】中转|美国一🇺🇸", "type": "vless", "server": "4.4.4.4", "port": 443},
+                    ]
+                }, allow_unicode=True),
+                encoding="utf-8",
+            )
+
+            jp_cfg = root / "rt" / "jp" / "config.yaml"
+            us_cfg = root / "rt" / "us" / "config.yaml"
+            jp_cfg.parent.mkdir(parents=True)
+            us_cfg.parent.mkdir(parents=True)
+            jp_cfg.write_text(
+                yaml.safe_dump({
+                    "mixed-port": 7893,
+                    "proxies": [
+                        {"name": "【1.5x】中转|日本樱花🇯🇵", "type": "vless", "server": "2.2.2.2", "port": 443},
+                        {"name": "【1.5x】中转|日本sony家宽🇯🇵", "type": "vless", "server": "5.5.5.5", "port": 443},
+                    ],
+                    "proxy-groups": [{"name": "JP", "type": "select", "proxies": ["【1.5x】中转|日本樱花🇯🇵", "【1.5x】中转|日本sony家宽🇯🇵"]}],
+                }, allow_unicode=True),
+                encoding="utf-8",
+            )
+            us_cfg.write_text(
+                yaml.safe_dump({
+                    "mixed-port": 7894,
+                    "proxies": [
+                        {"name": "【1x】美国Interserver机房🇺🇸", "type": "vless", "server": "6.6.6.6", "port": 443},
+                        {"name": "【1.5x】中转|美国一🇺🇸", "type": "vless", "server": "4.4.4.4", "port": 443},
+                    ],
+                    "proxy-groups": [{"name": "US", "type": "select", "proxies": ["【1x】美国Interserver机房🇺🇸", "【1.5x】中转|美国一🇺🇸"]}],
+                }, allow_unicode=True),
+                encoding="utf-8",
+            )
+
+            channels = {
+                "jp": {"label": "日本家宽", "managed": True, "config_path": jp_cfg, "ctrl_port": 9093, "group": "JP"},
+                "us": {"label": "美国家宽", "managed": True, "config_path": us_cfg, "ctrl_port": 9094, "group": "US"},
+            }
+            sync_cfg = {
+                "profile_keyword": "苏菲",
+                "channel_rules": {
+                    "jp": {"include_all": ["日本"], "include_any": ["家宽"], "exclude_any": ["樱花", "sakura", "不可直连"]},
+                    "us": {"include_all": ["美国", "家宽"], "include_any": [], "exclude_any": ["interserver", "honest", "美国一"]},
+                },
+            }
+            with patch("src.clash_client.get_group_info", return_value={"current": None, "all": []}), \
+                 patch("src.clash_client.reload_config", return_value=True), \
+                 patch("src.clash_client.switch_node", return_value={}):
+                res = sync_from_clash_verge(clash_dir=clash_dir, channels=channels, sync_cfg=sync_cfg)
+
+            self.assertTrue(res["ok"])
+            jp_after = yaml.safe_load(jp_cfg.read_text(encoding="utf-8"))
+            us_after = yaml.safe_load(us_cfg.read_text(encoding="utf-8"))
+            self.assertEqual(
+                [p["name"] for p in jp_after["proxies"]],
+                ["【1.5x】中转|日本sony家宽🇯🇵", "【1.5x】中转|日本NTT家宽🇯🇵"],
+            )
+            self.assertEqual(jp_after["proxy-groups"][0]["proxies"], ["【1.5x】中转|日本sony家宽🇯🇵", "【1.5x】中转|日本NTT家宽🇯🇵"])
+            self.assertEqual(
+                [p["name"] for p in us_after["proxies"]],
+                ["【1.5x】中转|美国Frontier家宽-02🇺🇸"],
+            )
+            self.assertEqual(us_after["proxy-groups"][0]["proxies"], ["【1.5x】中转|美国Frontier家宽-02🇺🇸"])
 
     def test_example_config_valid_and_clean(self):
         ex_path = Path(__file__).resolve().parent.parent / "config.example.json"

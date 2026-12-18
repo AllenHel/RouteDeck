@@ -230,7 +230,13 @@ def sync_from_clash_verge(
             pass
 
         cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) or {}
-        merged, added = _merge_proxies(cfg.get("proxies") or [], incoming)
+        rule = channel_rules.get(ch_id) or {}
+        existing_clean = [
+            p
+            for p in (cfg.get("proxies") or [])
+            if isinstance(p, dict) and p.get("name") and _matches_rule(str(p.get("name")), rule)
+        ]
+        merged, added = _merge_proxies(existing_clean, incoming)
         cfg["proxies"] = merged
         groups = cfg.get("proxy-groups") or []
         if groups:
