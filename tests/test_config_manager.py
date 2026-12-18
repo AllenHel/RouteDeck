@@ -571,6 +571,94 @@ class TestConfigManagerCrudAndGuard(unittest.TestCase):
         self.assertEqual(called["topmost"], 1)
         self.assertEqual(called["geom"], 1)
 
+    def test_sanitized_channel_preserves_and_deepcopies_node_tags(self):
+        orig_tags = {
+            "JP-Stable-Node": {"text": "AI推荐·长连稳", "level": "ok"},
+            "JP-ShortTimeout-Node": {"text": "仅网页·AI易断", "level": "warn"},
+        }
+        ch = {
+            "id": "jp_demo",
+            "label": "示例日本通道",
+            "region": "日本",
+            "port": 17893,
+            "ctrl_port": 19093,
+            "group": "JP",
+            "managed": True,
+            "source_type": "subscription",
+            "node_tags": orig_tags,
+        }
+        out = config_manager._sanitized_channel_dict(ch, {})
+        self.assertEqual(out["node_tags"], orig_tags)
+        out["node_tags"]["JP-Stable-Node"]["text"] = "已修改"
+        self.assertEqual(orig_tags["JP-Stable-Node"]["text"], "AI推荐·长连稳")
+
+    def test_set_channel_node_tag_crud(self):
+        res_ch = config_manager.create_channel(
+            {
+                "label": "日本测试",
+                "source_type": "subscription",
+                "profile_file": "sub1.yaml",
+                "include_all": ["日本"],
+            },
+            start_process=False,
+            config_file=self.cfg_file,
+            runtime_dir=self.rt_dir,
+            clash_dir=self.clash_dir,
+        )
+        self.assertTrue(res_ch["ok"])
+        ch_id = res_ch["channel"]["id"]
+
+        # 1. 新增节点标注
+        r1 = config_manager.set_channel_node_tag(
+            ch_id,
+            "JP-Stable-Node",
+            text="AI推荐·长连稳",
+            level="ok",
+            config_file=self.cfg_file,
+        )
+        self.assertTrue(r1["ok"])
+        self.assertEqual(r1["tag"], {"text": "AI推荐·长连稳", "level": "ok"})
+        saved1 = json.loads(self.cfg_file.read_text(encoding="utf-8"))
+        ch1 = next(c for c in saved1["channels"] if c["id"] == ch_id)
+        self.assertEqual(ch1["node_tags"]["JP-Stable-Node"], {"text": "AI推荐·长连稳", "level": "ok"})
+
+        # 2. 更新并校验非法 level 回退与长度截断
+        long_txt = "A" * 45
+        r2 = config_manager.set_channel_node_tag(
+            ch_id,
+            "JP-Stable-Node",
+            text=long_txt,
+            level="unknown_lvl",
+            config_file=self.cfg_file,
+        )
+        self.assertTrue(r2["ok"])
+        self.assertEqual(r2["tag"], {"text": "A" * 32, "level": "info"})
+
+        # 3. 空 text 清除标注并清理空 node_tags
+        r3 = config_manager.set_channel_node_tag(
+            ch_id,
+            "JP-Stable-Node",
+            text="   ",
+            level="warn",
+            config_file=self.cfg_file,
+        )
+        self.assertTrue(r3["ok"])
+        self.assertIsNone(r3["tag"])
+        self.assertEqual(r3["node_tags"], {})
+        saved3 = json.loads(self.cfg_file.read_text(encoding="utf-8"))
+        ch3 = next(c for c in saved3["channels"] if c["id"] == ch_id)
+        self.assertNotIn("node_tags", ch3)
+
+        # 4. 不存在通道与非托管通道均拦截
+        r_missing = config_manager.set_channel_node_tag(
+            "missing_ch", "NodeA", text="测试", config_file=self.cfg_file
+        )
+        self.assertFalse(r_missing["ok"])
+        r_unmanaged = config_manager.set_channel_node_tag(
+            "daily", "NodeA", text="测试", config_file=self.cfg_file
+        )
+        self.assertFalse(r_unmanaged["ok"])
+
 
 class TestUpdater(unittest.TestCase):
     def test_parse_semver(self):

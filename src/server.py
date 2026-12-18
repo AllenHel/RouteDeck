@@ -204,6 +204,8 @@ def make_handler(engine: GuardEngine):
                         ch_snap["rule"] = meta["rule"]
                     if "manual_proxy_summary" in meta:
                         ch_snap["manual_proxy_summary"] = meta["manual_proxy_summary"]
+                    if "node_tags" in meta:
+                        ch_snap["node_tags"] = meta["node_tags"]
             snap["accounts"] = window_manager.get_accounts_status()
             snap["health_checks"] = window_manager.run_health_check()
             return snap
@@ -339,6 +341,17 @@ def make_handler(engine: GuardEngine):
                         return self._send_json({"error": "缺少节点名称"}, 400)
                     res = engine.manual_switch(ch_id, node_name, lock_new_ip=lock_new)
                     self._send_json(res)
+                elif path.startswith("/api/channel/") and path.endswith("/node-tag"):
+                    ch_id = urllib.parse.unquote(path.split("/")[3])
+                    body = self._read_body()
+                    res = config_manager.set_channel_node_tag(
+                        ch_id,
+                        body.get("name") or "",
+                        text=body.get("text") or "",
+                        level=body.get("level") or "info",
+                        engine=engine,
+                    )
+                    self._send_json(res, 200 if res.get("ok") else 400)
                 elif path.startswith("/api/channel/") and path.endswith("/lock-ip"):
                     ch_id = path.split("/")[3]
                     if ch_id not in CHANNELS or not CHANNELS[ch_id].get("managed"):
