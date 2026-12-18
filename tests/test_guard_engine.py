@@ -440,7 +440,7 @@ class TestSubscriptionAndExample(unittest.TestCase):
             (clash_dir / "profiles.yaml").write_text(
                 yaml.safe_dump({
                     "current": "u1",
-                    "items": [{"uid": "u1", "name": "苏菲家宽", "file": "sub.yaml"}],
+                    "items": [{"uid": "u1", "name": "测试家宽订阅", "file": "sub.yaml"}],
                 }, allow_unicode=True),
                 encoding="utf-8",
             )
@@ -488,7 +488,7 @@ class TestSubscriptionAndExample(unittest.TestCase):
                 "us": {"label": "美国家宽", "managed": True, "config_path": us_cfg, "ctrl_port": 9094, "group": "US"},
             }
             sync_cfg = {
-                "profile_keyword": "苏菲",
+                "profile_keyword": "测试",
                 "channel_rules": {
                     "jp": {"include_all": ["日本"], "include_any": ["家宽"], "exclude_any": ["樱花", "sakura", "不可直连"]},
                     "us": {"include_all": ["美国", "家宽"], "include_any": [], "exclude_any": ["interserver", "honest", "美国一"]},
