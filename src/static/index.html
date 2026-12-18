@@ -163,7 +163,25 @@
   .node-item:hover { background: rgba(56, 189, 248, 0.08); }
   .node-item.active { background: rgba(34, 197, 94, 0.14); }
   .node-name { display: flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .tag-cur { font-size: 11px; background: var(--ok-bg); color: #86efac; padding: 1px 6px; border-radius: 5px; }
+  .tag-cur { font-size: 11px; background: var(--ok-bg); color: #86efac; padding: 1px 6px; border-radius: 5px; flex-shrink: 0; }
+  .tag-node { font-size: 11px; padding: 1px 6px; border-radius: 5px; flex-shrink: 0; background: rgba(148, 163, 184, 0.16); color: #cbd5e1; }
+  .tag-node.ok { background: var(--ok-bg); color: #86efac; }
+  .tag-node.warn { background: rgba(245, 158, 11, 0.18); color: #fcd34d; }
+  .tag-node.bad { background: rgba(239, 68, 68, 0.18); color: #fca5a5; }
+  .node-right { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+  .node-tag-btn {
+    padding: 2px 6px; font-size: 11px; border-radius: 5px;
+    border: 1px solid rgba(148, 163, 184, 0.25); background: rgba(15, 23, 42, 0.55);
+    color: var(--muted); cursor: pointer; line-height: 1.3;
+  }
+  .node-tag-btn:hover { border-color: var(--blue); color: var(--text); }
+  .node-tag-btn.has-tag { border-color: rgba(56, 189, 248, 0.45); color: #bae6fd; }
+  .tag-presets { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 4px; }
+  .tag-preset {
+    font-size: 11px; padding: 3px 8px; border-radius: 999px; cursor: pointer;
+    border: 1px solid var(--border); background: rgba(15, 23, 42, 0.7); color: var(--text);
+  }
+  .tag-preset:hover { border-color: var(--blue); }
   .delay { font-size: 12px; font-weight: 600; white-space: nowrap; }
   .delay.fast { color: #86efac; }
   .delay.mid { color: #fcd34d; }
@@ -368,7 +386,7 @@
     <div class="topbar-main">
       <div class="brand">
         <h1>RouteDeck 总控台</h1>
-        <span id="ver-badge" class="ver-badge" onclick="checkUpdateNow()" title="点击检查最新版本">v1.3.1</span>
+        <span id="ver-badge" class="ver-badge" onclick="checkUpdateNow()" title="点击检查最新版本">v1.3.2</span>
         <span id="overall-pill" class="pill ok"><span class="dot"></span><span id="overall-text">检查中...</span></span>
         <div class="view-tabs">
           <button id="vtab-dashboard" class="view-tab active" onclick="switchMainView('dashboard')">总控看板</button>
@@ -393,9 +411,9 @@
           <button class="mini-btn" id="tr-gh-btn" onclick="openReleaseUrl()">GitHub</button>
         </div>
       </div>
-      <div id="tr-body" class="tr-body">当前版本 v1.3.1，点击「检查更新」或「全文」查看详细更新说明。</div>
+      <div id="tr-body" class="tr-body">当前版本 v1.3.2，点击「检查更新」或「全文」查看详细更新说明。</div>
       <div class="tr-meta">
-        <span id="tr-meta-txt">当前 v1.3.1</span>
+        <span id="tr-meta-txt">当前 v1.3.2</span>
         <button id="tr-copy-btn" class="mini-btn" style="display:none;" onclick="copyGitPullCmd()">复制 git pull</button>
       </div>
     </div>
@@ -672,6 +690,35 @@
     <div class="modal-actions">
       <button onclick="closeModal()">取消</button>
       <button class="primary" id="modal-confirm-btn" onclick="confirmSwitch()">确认切换</button>
+    </div>
+  </div>
+</div>
+
+<!-- 节点标注编辑弹窗 -->
+<div id="node-tag-modal" class="modal-mask" onclick="if(event.target===this)closeNodeTagModal()">
+  <div class="modal">
+    <h3>节点标注</h3>
+    <p id="nt-desc"></p>
+    <span class="field-lbl">标签文字（留空保存即清除标注，最多 32 字）</span>
+    <input type="text" id="nt-text" maxlength="32" placeholder="例如：AI推荐·长连稳 / 仅网页·AI易断">
+    <div class="tag-presets">
+      <button type="button" class="tag-preset" onclick="applyNodeTagPreset('AI推荐·长连稳', 'ok')">AI推荐·长连稳</button>
+      <button type="button" class="tag-preset" onclick="applyNodeTagPreset('AI可用', 'ok')">AI可用</button>
+      <button type="button" class="tag-preset" onclick="applyNodeTagPreset('日常备用', 'info')">日常备用</button>
+      <button type="button" class="tag-preset" onclick="applyNodeTagPreset('仅网页·AI易断', 'warn')">仅网页·AI易断</button>
+      <button type="button" class="tag-preset" onclick="applyNodeTagPreset('延迟高/避坑', 'bad')">延迟高/避坑</button>
+    </div>
+    <span class="field-lbl">提醒级别</span>
+    <select id="nt-level">
+      <option value="ok">绿色推荐（推荐 / 长连接稳定）</option>
+      <option value="info">灰蓝说明（普通备注）</option>
+      <option value="warn">黄色提醒（切换时弹出警告）</option>
+      <option value="bad">红色避坑（切换时弹出警告）</option>
+    </select>
+    <div class="modal-actions">
+      <button class="danger-btn" id="nt-clear-btn" onclick="saveNodeTag(true)" style="margin-right:auto;">清除标注</button>
+      <button onclick="closeNodeTagModal()">取消</button>
+      <button class="primary" id="nt-save-btn" onclick="saveNodeTag(false)">保存标注</button>
     </div>
   </div>
 </div>
@@ -1004,6 +1051,23 @@ function delayClass(ms) {
   return "bad";
 }
 
+function getNodeTag(ch, nodeName) {
+  const tags = (ch && ch.node_tags) || {};
+  const raw = tags[nodeName];
+  if (!raw) return null;
+  if (typeof raw === "string") {
+    const t = raw.trim();
+    return t ? { text: t, level: "info" } : null;
+  }
+  if (typeof raw === "object") {
+    const t = String(raw.text || "").trim();
+    if (!t) return null;
+    const lvl = ["ok", "warn", "bad", "info"].includes(raw.level) ? raw.level : "info";
+    return { text: t, level: lvl };
+  }
+  return null;
+}
+
 function render() {
   if (!state) return;
   const dockBtn = document.getElementById("btn-dock");
@@ -1024,7 +1088,7 @@ function render() {
     `最近巡检：${state.last_checked_at || "--"}`;
 
   // 版本徽章、顶栏右侧更新说明卡与更新提醒横幅
-  const curVer = state.version || "1.3.1";
+  const curVer = state.version || "1.3.2";
   const upd = state.update_info || {};
   currentReleaseUrl = upd.release_url || "https://github.com/AllenHel/RouteDeck/releases";
   const verBadge = document.getElementById("ver-badge");
@@ -1178,15 +1242,20 @@ function render() {
     const dmap = delaysCache[cid] || {};
     const nodesHtml = (c.nodes || []).map((n, nidx) => {
       const isCur = n === c.current_node;
+      const tag = getNodeTag(c, n);
       const ms = dmap[n];
       const msTxt = typeof ms === "number" ? (ms > 0 ? `${ms} ms` : "超时") : "未测速";
       return `
         <div class="node-item ${isCur ? "active" : ""}" onclick="askSwitchByIndex('${esc(cid)}', ${nidx})">
-          <div class="node-name" title="${esc(n)}">
+          <div class="node-name" title="${esc(tag ? `${n}（${tag.text}）` : n)}">
             ${isCur ? '<span class="tag-cur">当前</span>' : ''}
-            <span>${esc(n)}</span>
+            ${tag ? `<span class="tag-node ${esc(tag.level)}">${esc(tag.text)}</span>` : ''}
+            <span style="overflow:hidden;text-overflow:ellipsis;">${esc(n)}</span>
           </div>
-          <span class="delay ${delayClass(ms)}">${esc(msTxt)}</span>
+          <div class="node-right">
+            <span class="delay ${delayClass(ms)}">${esc(msTxt)}</span>
+            <button type="button" class="node-tag-btn ${tag ? "has-tag" : ""}" title="${tag ? "编辑节点标注" : "添加节点标注"}" onclick="event.stopPropagation(); openNodeTagModalByIndex('${esc(cid)}', ${nidx})">标</button>
+          </div>
         </div>
       `;
     }).join("") || '<div style="padding:16px;color:var(--muted);font-size:13px;">暂无节点列表</div>';
@@ -1483,6 +1552,63 @@ function askSwitchByIndex(chId, idx) {
   if (nodeName) askSwitch(chId, nodeName);
 }
 
+let pendingNodeTag = null;
+
+function openNodeTagModalByIndex(chId, idx) {
+  const ch = (state && state.channels && state.channels[chId]) || {};
+  const nodeName = (ch.nodes || [])[idx];
+  if (nodeName) openNodeTagModal(chId, nodeName);
+}
+
+function openNodeTagModal(chId, nodeName) {
+  pendingNodeTag = { chId, nodeName };
+  const ch = (state && state.channels && state.channels[chId]) || {};
+  const lbl = ch.label || chId;
+  const tag = getNodeTag(ch, nodeName);
+  document.getElementById("nt-desc").textContent = `通道「${lbl}」· 节点：${nodeName}`;
+  const textEl = document.getElementById("nt-text");
+  const levelEl = document.getElementById("nt-level");
+  textEl.value = tag ? tag.text : "";
+  levelEl.value = tag ? tag.level : "ok";
+  const clearBtn = document.getElementById("nt-clear-btn");
+  if (clearBtn) clearBtn.style.display = tag ? "inline-block" : "none";
+  document.getElementById("node-tag-modal").classList.add("show");
+  setTimeout(() => textEl.focus(), 30);
+}
+
+function applyNodeTagPreset(text, level) {
+  document.getElementById("nt-text").value = text;
+  document.getElementById("nt-level").value = level;
+}
+
+function closeNodeTagModal() {
+  pendingNodeTag = null;
+  document.getElementById("node-tag-modal").classList.remove("show");
+}
+
+async function saveNodeTag(clearOnly = false) {
+  if (!pendingNodeTag) return;
+  const { chId, nodeName } = pendingNodeTag;
+  const text = clearOnly ? "" : document.getElementById("nt-text").value.trim();
+  const level = document.getElementById("nt-level").value || "info";
+  const btn = document.getElementById("nt-save-btn");
+  btn.disabled = true; btn.textContent = "保存中...";
+  try {
+    await fetchJson(`/api/channel/${encodeURIComponent(chId)}/node-tag`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: nodeName, text, level }),
+    });
+    closeNodeTagModal();
+    showToast(text ? `已更新节点标注：${text}` : "已清除节点标注");
+    await refresh();
+  } catch (e) {
+    showToast("保存标注失败：" + e.message);
+  } finally {
+    btn.disabled = false; btn.textContent = "保存标注";
+  }
+}
+
 async function setChannelKillSwitch(chId, enabled) {
   try {
     await fetchJson(`/api/channel/${encodeURIComponent(chId)}/kill-switch`, {
@@ -1512,9 +1638,14 @@ async function toggleKillState(chId, shouldKill) {
 
 function askSwitch(chId, nodeName) {
   pendingSwitch = { chId, nodeName };
-  const lbl = ((state && state.channels && state.channels[chId]) || {}).label || chId;
+  const chObj = (state && state.channels && state.channels[chId]) || {};
+  const lbl = chObj.label || chId;
+  const tag = getNodeTag(chObj, nodeName);
+  const warnTxt = tag && (tag.level === "warn" || tag.level === "bad")
+    ? `（注意：该节点标注为「${tag.text}」，不建议用于大模型长连接）`
+    : "";
   document.getElementById("modal-desc").textContent =
-    `即将把「${lbl}」切换到：「${nodeName}」。`;
+    `即将把「${lbl}」切换到：「${nodeName}」。${warnTxt}`;
   document.getElementById("modal-lock-ip").checked = true;
   document.getElementById("switch-modal").classList.add("show");
 }
@@ -2130,9 +2261,11 @@ function renderClashMatrix() {
     if (c.managed) {
       const nodes = c.nodes || [];
       if (nodes.length) {
-        const nOpts = nodes.map(n =>
-          `<option value="${esc(n)}" ${n === c.current_node ? "selected" : ""}>${esc(n)}</option>`
-        ).join("");
+        const nOpts = nodes.map(n => {
+          const tag = getNodeTag(c, n);
+          const lblTxt = tag ? `${n} [${tag.text}]` : n;
+          return `<option value="${esc(n)}" ${n === c.current_node ? "selected" : ""}>${esc(lblTxt)}</option>`;
+        }).join("");
         nodeCell = `<select onchange="quickSwitchNode('${esc(c.id)}', this.value)">${nOpts}</select>`;
       } else {
         nodeCell = `<span style="color:var(--muted);">${esc(c.current_node || "待加载")}</span>`;
@@ -2646,7 +2779,7 @@ function openReleaseNotesModal() {
     ? `发现新版本 v${upd.latest_version}`
     : "版本更新说明";
   document.getElementById("rn-meta").textContent =
-    `当前版本：v${(state && state.version) || "1.3.1"} · 检查时间：${upd.checked_at || "--"}`;
+    `当前版本：v${(state && state.version) || "1.3.2"} · 检查时间：${upd.checked_at || "--"}`;
   document.getElementById("rn-body").textContent =
     (upd.release_notes || "").trim() || "暂无详细更新说明，可前往 GitHub Releases 页面查看完整发布记录。";
   document.getElementById("release-notes-modal").classList.add("show");
@@ -2688,7 +2821,7 @@ async function checkUpdateNow() {
     } else if (res.has_update) {
       showToast(`发现新版本 v${res.latest_version}，点击顶部横幅前往更新`);
     } else {
-      showToast(`当前已是最新版本（v${res.current_version || "1.3.1"}）`);
+      showToast(`当前已是最新版本（v${res.current_version || "1.3.2"}）`);
     }
   } catch (e) {
     showToast("检查更新失败：" + e.message);

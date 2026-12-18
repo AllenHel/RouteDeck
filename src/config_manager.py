@@ -919,6 +919,8 @@ def _sanitized_channel_dict(ch: dict, sub_rules: dict) -> dict:
         "default_lock_mode": ch.get("default_lock_mode", "strict_ip"),
         "supports_residential_mode": bool(ch.get("trusted_country")),
     }
+    if isinstance(ch.get("node_tags"), dict):
+        out["node_tags"] = copy.deepcopy(ch["node_tags"])
     if source_type == "subscription":
         out["profile_file"] = ch.get("profile_file") or ""
         out["rule"] = copy.deepcopy(sub_rules.get(cid) or ch.get("rule") or {})
@@ -943,6 +945,60 @@ def get_sanitized_channel_config(ch_id: str) -> Optional[dict]:
         if ch.get("id") == ch_id:
             return _sanitized_channel_dict(ch, sub_rules)
     return None
+
+
+_VALID_NODE_TAG_LEVELS = ("ok", "info", "warn", "bad")
+
+
+def set_channel_node_tag(
+    ch_id: str,
+    node_name: str,
+    text: str = "",
+    level: str = "info",
+    engine=None,
+    config_file: Optional[Path] = None,
+) -> dict:
+    """为指定托管通道下的节点新增、更新或清除展示标注（text 留空即清除）。"""
+    with _MGR_LOCK:
+        raw = _load_editable_raw_config(config_file)
+        channels_list = raw.setdefault("channels", [])
+        target = next((c for c in channels_list if c.get("id") == ch_id), None)
+        if not target:
+            return {"ok": False, "error": "未找到该节点通道"}
+        if not target.get("managed"):
+            return {"ok": False, "error": "仅托管代理通道支持节点标注"}
+
+        clean_node = str(node_name or "").strip()
+        if not clean_node:
+            return {"ok": False, "error": "缺少节点名称"}
+
+        clean_text = str(text or "").strip()[:32]
+        clean_level = str(level or "info").strip().lower()
+        if clean_level not in _VALID_NODE_TAG_LEVELS:
+            clean_level = "info"
+
+        tags = target.get("node_tags")
+        tags = dict(tags) if isinstance(tags, dict) else {}
+        if not clean_text:
+            tags.pop(clean_node, None)
+            if tags:
+                target["node_tags"] = tags
+            else:
+                target.pop("node_tags", None)
+        else:
+            tags[clean_node] = {"text": clean_text, "level": clean_level}
+            target["node_tags"] = tags
+
+        save_raw_config(raw, config_file)
+        if engine is not None:
+            engine.reload_from_config()
+        return {
+            "ok": True,
+            "channel_id": ch_id,
+            "node_name": clean_node,
+            "tag": (target.get("node_tags") or {}).get(clean_node),
+            "node_tags": copy.deepcopy(target.get("node_tags") or {}),
+        }
 
 
 def _used_ports_from_raw(raw: dict) -> set[int]:
