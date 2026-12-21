@@ -356,6 +356,39 @@ class TestMacMenubarAndScripts(unittest.TestCase):
         self.assertNotIn("_pointer_watch_tick", dock_src)
         self.assertNotIn("_auto_collapse_after_boot", dock_src)
 
+    def test_startup_scripts_include_state_node_restore_and_valid_syntax(self):
+        import shutil
+
+        ps_path = ROOT / "scripts" / "start_all.ps1"
+        mac_path = ROOT / "scripts" / "start_mac.sh"
+        ps_text = ps_path.read_text(encoding="utf-8")
+        mac_bytes = mac_path.read_bytes()
+        mac_text = mac_bytes.decode("utf-8")
+
+        self.assertNotIn(b"\r", mac_bytes)
+        for text in (ps_text, mac_text):
+            self.assertIn("state.json", text)
+            self.assertIn("last_node", text)
+            self.assertIn("killed", text)
+            self.assertIn("/proxies/", text)
+            self.assertIn("ensure_mihomo_config_file_stability", text)
+
+        ps_bin = shutil.which("pwsh") or shutil.which("powershell")
+        if ps_bin:
+            check_cmd = (
+                "$errs=$null;[void][System.Management.Automation.Language.Parser]::ParseFile("
+                f"'{ps_path}',[ref]$null,[ref]$errs);"
+                "if($errs -and $errs.Count -gt 0){$errs|ForEach-Object{$_.Message};exit 1}"
+            )
+            res = subprocess.run([ps_bin, "-NoProfile", "-Command", check_cmd], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+        git_bash = Path(r"C:\Program Files\Git\bin\bash.exe")
+        bash_bin = str(git_bash) if git_bash.exists() else (shutil.which("bash") if sys.platform != "win32" else None)
+        if bash_bin:
+            res_sh = subprocess.run([bash_bin, "-n", str(mac_path)], capture_output=True, text=True)
+            self.assertEqual(res_sh.returncode, 0, res_sh.stdout + res_sh.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

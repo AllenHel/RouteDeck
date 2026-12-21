@@ -86,21 +86,53 @@ function Start-HiddenDetached {
   } | Out-Null
 }
 
-# 1. 按配置拉起受控代理内核（仅当对应配置文件真实存在时）
+# 1. 按配置拉起受控代理内核（仅当对应配置文件真实存在时，并补齐保活与恢复上次节点）
+$statePath = Join-Path $root 'state.json'
+$savedChannels = $null
+if (Test-Path $statePath) {
+  try {
+    $stateObj = Get-Content $statePath -Raw -Encoding UTF8 | ConvertFrom-Json
+    $savedChannels = $stateObj.channels
+  } catch {}
+}
 if ($mihomo) {
   foreach ($ch in $cfg.channels) {
     if (-not $ch.managed) { continue }
     $port = [int]$ch.port
+    $ctrlPort = if ($ch.ctrl_port) { [int]$ch.ctrl_port } else { 0 }
+    $groupName = if ($ch.group) { [string]$ch.group } else { "" }
     $relCfg = if ($ch.config_path) { [Environment]::ExpandEnvironmentVariables($ch.config_path) } else { "runtime/$($ch.id)/config.yaml" }
     $yamlPath = if ([System.IO.Path]::IsPathRooted($relCfg)) { $relCfg } else { Join-Path $root $relCfg }
     $rtDir = Split-Path -Parent $yamlPath
     if ((Test-Path $yamlPath) -and (-not (Test-PortListening $port))) {
+      try {
+        $stabB64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($yamlPath))
+        & $pyw -c "import base64,sys;from pathlib import Path;sys.path.insert(0,sys.argv[1]);from src.clash_client import ensure_mihomo_config_file_stability;ensure_mihomo_config_file_stability(Path(base64.b64decode(sys.argv[2]).decode('utf-8')))" $root $stabB64 | Out-Null
+      } catch {}
       New-Item -ItemType Directory -Path $rtDir -Force | Out-Null
       $logPath = Join-Path $rtDir 'run.log'
       Start-HiddenDetached -FilePath $mihomo -ArgumentList @('-d', $rtDir, '-f', $yamlPath) -WorkingDirectory $rtDir -LogPath $logPath
       for ($i = 0; $i -lt 15; $i++) {
-        if (Test-PortListening $port) { break }
+        if ((Test-PortListening $port) -and ($ctrlPort -le 0 -or (Test-PortListening $ctrlPort))) { break }
         Start-Sleep -Milliseconds 200
+      }
+      if ($ctrlPort -gt 0 -and $groupName -and $savedChannels -and (Test-PortListening $ctrlPort)) {
+        $chState = $savedChannels.PSObject.Properties[$ch.id]
+        if ($chState -and $chState.Value) {
+          $isKilled = [bool]$chState.Value.killed
+          $lastNode = [string]$chState.Value.last_node
+          if ((-not $isKilled) -and $lastNode) {
+            try {
+              $restorePayload = (@{
+                ctrl_port = $ctrlPort
+                group = $groupName
+                node = $lastNode
+              } | ConvertTo-Json -Compress)
+              $restoreB64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($restorePayload))
+              & $pyw -c "import base64,json,sys,urllib.parse,urllib.request;p=json.loads(base64.b64decode(sys.argv[1]).decode('utf-8'));o=urllib.request.build_opener(urllib.request.ProxyHandler({}));u='http://127.0.0.1:'+str(p['ctrl_port'])+'/proxies/'+urllib.parse.quote(p['group']);b=json.dumps({'name':p['node']},ensure_ascii=False).encode('utf-8');r=urllib.request.Request(u,data=b,method='PUT',headers={'Content-Type':'application/json'});o.open(r,timeout=5).read()" $restoreB64 | Out-Null
+            } catch {}
+          }
+        }
       }
     }
   }

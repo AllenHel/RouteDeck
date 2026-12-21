@@ -3,8 +3,8 @@
   "panel": {
     "host": "127.0.0.1",
     "port": 7788,
-    "check_interval_sec": 30,
-    "max_fails_before_rescue": 3,
+    "check_interval_sec": 20,
+    "max_fails_before_rescue": 2,
     "delay_test_url": "http://www.gstatic.com/generate_204"
   },
   "paths": {

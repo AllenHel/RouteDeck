@@ -33,12 +33,34 @@ is_panel_healthy() {
 }
 
 META_OUTPUT="$(cd "$ROOT_DIR" && "$PY" - <<'PY'
-from src.config import CHANNELS, MIHOMO_EXE, PANEL_PORT
+import base64, json
+from pathlib import Path
+from src.clash_client import ensure_mihomo_config_file_stability
+from src.config import CHANNELS, MIHOMO_EXE, PANEL_PORT, STATE_FILE
+
+state_channels = {}
+if STATE_FILE.exists():
+    try:
+        state_channels = (json.loads(STATE_FILE.read_text(encoding="utf-8")) or {}).get("channels") or {}
+    except Exception:
+        state_channels = {}
+
 print(f"PANEL_PORT={PANEL_PORT}")
 print(f"MIHOMO_BIN={MIHOMO_EXE if MIHOMO_EXE.exists() else ''}")
 for cid, ch in CHANNELS.items():
     if ch.get("managed"):
-        print(f"CH={cid}|{int(ch['port'])}|{ch['runtime_dir']}|{ch['config_path']}")
+        cfg_path = Path(ch["config_path"])
+        try:
+            ensure_mihomo_config_file_stability(cfg_path)
+        except Exception:
+            pass
+        st = state_channels.get(cid) or {}
+        killed = "1" if st.get("killed") else "0"
+        last_node = "" if st.get("killed") else str(st.get("last_node") or "")
+        node_b64 = base64.b64encode(last_node.encode("utf-8")).decode("ascii")
+        ctrl_port = int(ch.get("ctrl_port") or 0)
+        group = str(ch.get("group") or "")
+        print(f"CH={cid}|{int(ch['port'])}|{ctrl_port}|{group}|{ch['runtime_dir']}|{cfg_path}|{killed}|{node_b64}")
 PY
 )"
 
@@ -53,19 +75,33 @@ while IFS= read -r line; do
   esac
 done <<< "$META_OUTPUT"
 
-# 1. 按配置幂等拉起受控 Mihomo 代理通道
+# 1. 按配置幂等拉起受控 Mihomo 代理通道，并按 state.json 恢复上次稳定节点
 if [[ -n "$MIHOMO_BIN" && -x "$MIHOMO_BIN" ]]; then
   for item in "${MANAGED_CHANNELS[@]+"${MANAGED_CHANNELS[@]}"}"; do
-    IFS='|' read -r _cid ch_port rt_dir yaml_path <<< "$item"
+    IFS='|' read -r _cid ch_port ctrl_port ch_group rt_dir yaml_path is_killed node_b64 <<< "$item"
     if [[ -f "$yaml_path" ]] && ! is_port_open "$ch_port"; then
       mkdir -p "$rt_dir"
       nohup "$MIHOMO_BIN" -d "$rt_dir" -f "$yaml_path" >"$rt_dir/run.log" 2>&1 &
       for _ in $(seq 1 15); do
-        if is_port_open "$ch_port"; then
+        if is_port_open "$ch_port" && { [[ "$ctrl_port" -le 0 ]] || is_port_open "$ctrl_port"; }; then
           break
         fi
         sleep 0.2
       done
+      if [[ "$ctrl_port" -gt 0 && -n "$ch_group" && "$is_killed" != "1" && -n "$node_b64" ]] && is_port_open "$ctrl_port"; then
+        "$PY" - "$ctrl_port" "$ch_group" "$node_b64" <<'PY' >/dev/null 2>&1 || true
+import base64, json, sys, urllib.parse, urllib.request
+ctrl_port = int(sys.argv[1])
+group = sys.argv[2]
+node = base64.b64decode(sys.argv[3]).decode("utf-8")
+if node:
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    url = f"http://127.0.0.1:{ctrl_port}/proxies/" + urllib.parse.quote(group)
+    body = json.dumps({"name": node}, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(url, data=body, method="PUT", headers={"Content-Type": "application/json"})
+    opener.open(req, timeout=5).read()
+PY
+      fi
     fi
   done
 else

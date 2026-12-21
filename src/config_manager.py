@@ -777,6 +777,7 @@ def write_channel_mihomo_config(
         "mode": "rule",
         "log-level": "warning",
         "external-controller": f"127.0.0.1:{int(ctrl_port)}",
+        **clash_client.DEFAULT_MIHOMO_STABILITY_OPTIONS,
         "proxies": proxies,
         "proxy-groups": [
             {
@@ -1424,6 +1425,7 @@ def apply_subscription_proxies_to_channel(
         else:
             cfg["proxy-groups"] = [{"name": group, "type": "select", "proxies": [p["name"] for p in final_proxies]}]
 
+        clash_client.ensure_mihomo_stability_options(cfg)
         shutil.copy2(cfg_path, cfg_path.with_suffix(".yaml.bak"))
         cfg_path.write_text(yaml.safe_dump(cfg, allow_unicode=True, sort_keys=False), encoding="utf-8")
 
@@ -1605,6 +1607,7 @@ def update_channel_clash_settings(
                 existing_dns["enable"] = False
                 cfg["dns"] = existing_dns
 
+        clash_client.ensure_mihomo_stability_options(cfg)
         raw_snapshot = copy.deepcopy(raw)
         bak_path = cfg_path.with_suffix(".yaml.bak")
         shutil.copy2(cfg_path, bak_path)
