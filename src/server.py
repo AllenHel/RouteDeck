@@ -134,7 +134,23 @@ def make_handler(engine: GuardEngine):
         def log_message(self, fmt, *args):
             pass
 
+        def _drain_unread_body(self) -> None:
+            """在返回 JSON 前排空小体积未读请求体，避免 Windows 下直接关连接触发 TCP RST。"""
+            if getattr(self, "_body_consumed", False):
+                return
+            self._body_consumed = True
+            try:
+                length = int(self.headers.get("Content-Length", 0))
+            except (TypeError, ValueError):
+                return
+            if 0 < length <= 65536:
+                try:
+                    self.rfile.read(length)
+                except OSError:
+                    pass
+
         def _send_json(self, obj: dict, code: int = 200) -> None:
+            self._drain_unread_body()
             body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
             self.send_response(code)
             self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -176,6 +192,7 @@ def make_handler(engine: GuardEngine):
             return None
 
         def _read_body(self) -> dict:
+            self._body_consumed = True
             length = int(self.headers.get("Content-Length", 0))
             if not length:
                 return {}
