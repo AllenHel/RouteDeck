@@ -3,11 +3,78 @@
 
 from concurrent.futures import ThreadPoolExecutor
 import json
+import os
 from pathlib import Path
 import shutil
 import urllib.parse
 import urllib.request
 import yaml
+
+DEFAULT_MIHOMO_STABILITY_OPTIONS: dict[str, object] = {
+    "keep-alive-idle": 15,
+    "keep-alive-interval": 15,
+    "disable-keep-alive": False,
+    "unified-delay": True,
+}
+
+
+def ensure_mihomo_stability_options(cfg: dict) -> tuple[dict, bool]:
+    """补齐 Mihomo 长连接保活与测速优化参数；保留已显式设置的非零保活值。"""
+    target = cfg if isinstance(cfg, dict) else {}
+    changed = False
+    for key, default_val in DEFAULT_MIHOMO_STABILITY_OPTIONS.items():
+        cur = target.get(key)
+        if key in ("keep-alive-idle", "keep-alive-interval"):
+            if cur is None or isinstance(cur, bool) or not isinstance(cur, int) or cur <= 0:
+                if cur != default_val:
+                    target[key] = default_val
+                    changed = True
+        elif key == "disable-keep-alive":
+            if cur is None or cur is True:
+                if cur != default_val:
+                    target[key] = default_val
+                    changed = True
+        elif key == "unified-delay":
+            if key not in target or cur is None:
+                target[key] = default_val
+                changed = True
+    return target, changed
+
+
+def ensure_mihomo_config_file_stability(cfg_path: Path) -> bool:
+    """若 Mihomo 配置文件存在且缺少保活/测速稳定参数，则原子补写并保留顶层顺序。"""
+    path = Path(cfg_path)
+    if not path.exists():
+        return False
+    try:
+        raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    except Exception:
+        return False
+    if not isinstance(raw, dict):
+        return False
+    _, changed = ensure_mihomo_stability_options(raw)
+    if not changed:
+        return False
+    ordered: dict = {}
+    inserted = False
+    for k, v in raw.items():
+        if not inserted and k == "proxies":
+            for sk in DEFAULT_MIHOMO_STABILITY_OPTIONS:
+                ordered[sk] = raw[sk]
+            inserted = True
+        if k in DEFAULT_MIHOMO_STABILITY_OPTIONS:
+            continue
+        ordered[k] = v
+    if not inserted:
+        for sk in DEFAULT_MIHOMO_STABILITY_OPTIONS:
+            ordered[sk] = raw[sk]
+    tmp = path.with_suffix(".yaml.tmp")
+    tmp.write_text(
+        yaml.safe_dump(ordered, allow_unicode=True, sort_keys=False),
+        encoding="utf-8",
+    )
+    os.replace(tmp, path)
+    return True
 
 from .config import (
     CHANNELS,
@@ -265,6 +332,7 @@ def sync_from_clash_verge(
             groups[0]["proxies"] = [p["name"] for p in merged]
             cfg["proxy-groups"] = groups
 
+        ensure_mihomo_stability_options(cfg)
         cfg_path.parent.mkdir(parents=True, exist_ok=True)
         if cfg_path.exists():
             shutil.copy2(cfg_path, cfg_path.with_suffix(".yaml.bak"))

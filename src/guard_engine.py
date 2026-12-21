@@ -69,6 +69,28 @@ def get_same_family_candidates(current_node: str, all_nodes: list[str]) -> list[
     return candidates
 
 
+def rank_same_family_candidates(
+    ctrl_port: int,
+    candidates: list[str],
+    test_delay_fn: Callable[[int, str], int],
+) -> list[str]:
+    """按实测延迟从低到高排序同出口备用候选节点；测速失败项置于末尾兜底。"""
+    if len(candidates) <= 1:
+        return list(candidates)
+    scored: list[tuple[int, int, int, str]] = []
+    for idx, cand in enumerate(candidates):
+        try:
+            delay = int(test_delay_fn(ctrl_port, cand))
+        except Exception:
+            delay = -1
+        if delay > 0:
+            scored.append((0, delay, idx, cand))
+        else:
+            scored.append((1, 0, idx, cand))
+    scored.sort(key=lambda item: (item[0], item[1], item[2]))
+    return [item[3] for item in scored]
+
+
 def is_port_listening(port: int, timeout: float = 0.5) -> bool:
     """毫秒级检测本机 TCP 端口是否正在监听。"""
     try:
@@ -86,6 +108,7 @@ def default_respawn_mihomo(ch_id: str, last_node: Optional[str] = None) -> bool:
     if not MIHOMO_EXE.exists() or not cfg_path.exists():
         append_log(f"{ch['label']}拉起失败：缺少引擎或配置文件")
         return False
+    clash_client.ensure_mihomo_config_file_stability(cfg_path)
     popen_kwargs: dict = {
         "cwd": str(runtime_dir),
         "stdin": subprocess.DEVNULL,
@@ -139,6 +162,7 @@ class GuardEngine:
         stop_channel_fn: Optional[Callable[[str, Path], bool]] = None,
         sleep_fn: Callable[[float], None] = time.sleep,
         log_fn: Callable[[str], None] = append_log,
+        max_fails_before_rescue: Optional[int] = None,
     ) -> None:
         self.state_file = Path(state_file)
         self.channels = channels
@@ -152,6 +176,10 @@ class GuardEngine:
         self._stop_channel = stop_channel_fn
         self._sleep = sleep_fn
         self._log = log_fn
+        self._max_fails_before_rescue = max(
+            1,
+            int(MAX_FAILS_BEFORE_RESCUE if max_fails_before_rescue is None else max_fails_before_rescue),
+        )
 
         self._lock = threading.RLock()
         self._stop_event = threading.Event()
@@ -541,9 +569,9 @@ class GuardEngine:
             fails = self._fail_counts.get(ch_id, 0) + 1
             self._fail_counts[ch_id] = fails
             ip_matched = False
-            if fails < MAX_FAILS_BEFORE_RESCUE:
+            if fails < self._max_fails_before_rescue:
                 status = "warning"
-                message = f"{label}出口探测超时（第 {fails}/{MAX_FAILS_BEFORE_RESCUE} 次），观察中"
+                message = f"{label}出口探测超时（第 {fails}/{self._max_fails_before_rescue} 次），观察中"
                 if fails == 1:
                     self._add_event("warning", ch_id, message)
             else:
@@ -551,10 +579,11 @@ class GuardEngine:
                 original_node = current_node
                 active_node = original_node
                 candidates = get_same_family_candidates(original_node, all_nodes)
+                candidates = rank_same_family_candidates(ctrl_port, candidates, self._test_delay)
                 self._add_event(
                     "warning",
                     ch_id,
-                    f"{label}连续 {fails} 次超时，按方案 A 仅在同出口备用线路中排查（共 {len(candidates)} 条）",
+                    f"{label}连续 {fails} 次超时，按方案 A 仅在同出口备用线路中择优排查（共 {len(candidates)} 条）",
                 )
                 for cand in candidates:
                     try:
@@ -585,7 +614,7 @@ class GuardEngine:
                                 locked_ip = cand_ip
                                 ch_state["locked_ip"] = locked_ip
                             self._save_state()
-                        message = f"已切至同出口备用线路并恢复连通（出口：{cand_ip}）"
+                        message = f"已切至同出口备用线路 {cand} 并恢复连通（出口：{cand_ip}）"
                         self._add_event("info", ch_id, f"{label}{message}")
                         self._record_ip_history(ch_id, cand_ip, cand_info, cand, "同出口备用线路恢复")
                         try:

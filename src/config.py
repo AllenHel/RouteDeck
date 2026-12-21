@@ -27,7 +27,7 @@ STATE_FILE = BASE_DIR / "state.json"
 MANAGED_APPS_FILE = RUNTIME_DIR / "managed_apps.json"
 LOG_FILE = LOGS_DIR / "guard.log"
 
-APP_VERSION = "1.3.2"
+APP_VERSION = "1.3.3"
 GITHUB_REPO = "AllenHel/RouteDeck"
 GITHUB_RELEASES_URL = f"https://github.com/{GITHUB_REPO}/releases"
 UPDATE_CHECK_TTL_SEC = 6 * 3600
@@ -426,8 +426,8 @@ APP_NAME = str(_RAW_CFG.get("app_name") or "RouteDeck")
 _panel = _RAW_CFG.get("panel") or {}
 PANEL_HOST = str(_panel.get("host") or "127.0.0.1")
 PANEL_PORT = int(_panel.get("port") or 7788)
-CHECK_INTERVAL_SEC = int(_panel.get("check_interval_sec") or 30)
-MAX_FAILS_BEFORE_RESCUE = int(_panel.get("max_fails_before_rescue") or 3)
+CHECK_INTERVAL_SEC = int(_panel.get("check_interval_sec") or 20)
+MAX_FAILS_BEFORE_RESCUE = int(_panel.get("max_fails_before_rescue") or 2)
 DELAY_TEST_URL = str(_panel.get("delay_test_url") or "http://www.gstatic.com/generate_204")
 
 _paths = _RAW_CFG.get("paths") or {}

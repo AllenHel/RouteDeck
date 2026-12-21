@@ -8,11 +8,21 @@ import unittest
 from unittest.mock import patch
 import yaml
 
-from src.clash_client import _merge_proxies, filter_subscription_proxies, switch_node, sync_from_clash_verge
+from src.clash_client import (
+    DEFAULT_MIHOMO_STABILITY_OPTIONS,
+    _merge_proxies,
+    ensure_mihomo_config_file_stability,
+    ensure_mihomo_stability_options,
+    filter_subscription_proxies,
+    switch_node,
+    sync_from_clash_verge,
+)
+from src.config_manager import write_channel_mihomo_config
 from src.guard_engine import (
     GuardEngine,
     get_same_family_candidates,
     normalize_node_family,
+    rank_same_family_candidates,
 )
 from src.taskbar_helper import ensure_account_icons
 
@@ -147,6 +157,7 @@ class TestGuardEnginePlanA(unittest.TestCase):
                 test_delay_fn=lambda c, n: 220,
                 sleep_fn=lambda s: None,
                 log_fn=lambda m: None,
+                max_fails_before_rescue=3,
             )
             self.assertEqual(eng.check_channel("us")["status"], "warning")
             self.assertEqual(eng.check_channel("us")["status"], "warning")
@@ -188,12 +199,82 @@ class TestGuardEnginePlanA(unittest.TestCase):
                 test_delay_fn=lambda c, n: -1,
                 sleep_fn=lambda s: None,
                 log_fn=lambda m: None,
+                max_fails_before_rescue=3,
             )
             eng.check_channel("us")
             eng.check_channel("us")
             snap3 = eng.check_channel("us")
             self.assertEqual(snap3["status"], "alert")
             self.assertEqual(state_holder["node"], "【8x】透传专线|美国Frontier家宽-02🇺🇸")
+
+    def test_rescue_triggers_at_two_fails_and_ranks_by_delay(self):
+        fast_node = "【1.5x】中转|日本biglobe动态家宽🇯🇵|优秀"
+        slow_node = "【1x】CF加速|日本biglobe动态家宽🇯🇵|优秀"
+        dead_node = "【2x】备用|日本biglobe动态家宽🇯🇵"
+        orig_node = "【8x】透传专线|日本biglobe动态家宽🇯🇵"
+        delays = {slow_node: 4000, fast_node: 600, dead_node: -1}
+
+        ranked = rank_same_family_candidates(
+            9093,
+            [slow_node, dead_node, fast_node],
+            lambda _c, n: delays[n],
+        )
+        self.assertEqual(ranked, [fast_node, slow_node, dead_node])
+
+        state_holder = {"node": orig_node}
+        switched = []
+
+        def get_group(_c, _g):
+            return {"current": state_holder["node"], "all": [orig_node, slow_node, fast_node]}
+
+        def switch(_c, _g, name):
+            switched.append(name)
+            state_holder["node"] = name
+            return {}
+
+        def get_ip(_p):
+            if state_holder["node"] in (fast_node, slow_node):
+                return {"ip": "203.0.113.20", "country": "JP", "org": "AS2518 BIGLOBE Inc."}
+            return {"ip": None}
+
+        jp_channels = {
+            "jp": {
+                "id": "jp",
+                "label": "日本家宽",
+                "region": "日本",
+                "port": 7893,
+                "ctrl_port": 9093,
+                "group": "JP",
+                "managed": True,
+                "default_locked_ip": "203.0.113.20",
+                "default_lock_mode": "jp_residential",
+                "trusted_country": "JP",
+                "trusted_isp_keywords": ["biglobe"],
+                "blocked_isp_keywords": ["amazon"],
+            }
+        }
+        with tempfile.TemporaryDirectory() as td:
+            eng = GuardEngine(
+                state_file=Path(td) / "state.json",
+                channels=jp_channels,
+                accounts=[{"id": "acc_jp", "name": "JP", "channel": "jp", "kind": "chrome"}],
+                port_check_fn=lambda _p: True,
+                get_group_fn=get_group,
+                switch_node_fn=switch,
+                get_exit_ip_fn=get_ip,
+                test_delay_fn=lambda _c, n: delays.get(n, -1),
+                sleep_fn=lambda _s: None,
+                log_fn=lambda _m: None,
+                max_fails_before_rescue=2,
+            )
+            snap1 = eng.check_channel("jp")
+            self.assertEqual(snap1["status"], "warning")
+            self.assertEqual(switched, [])
+            snap2 = eng.check_channel("jp")
+            self.assertEqual(snap2["status"], "ok")
+            self.assertEqual(snap2["current_node"], fast_node)
+            self.assertEqual(switched, [fast_node])
+            self.assertIn(fast_node, snap2["message"])
 
 
 class TestResidentialAndLedger(unittest.TestCase):
@@ -512,6 +593,55 @@ class TestSubscriptionAndExample(unittest.TestCase):
                 ["【1.5x】中转|美国Frontier家宽-02🇺🇸"],
             )
             self.assertEqual(us_after["proxy-groups"][0]["proxies"], ["【1.5x】中转|美国Frontier家宽-02🇺🇸"])
+            for parsed in (jp_after, us_after):
+                for key, val in DEFAULT_MIHOMO_STABILITY_OPTIONS.items():
+                    self.assertEqual(parsed.get(key), val)
+
+    def test_ensure_mihomo_stability_options_and_writers(self):
+        cfg, changed = ensure_mihomo_stability_options({"keep-alive-idle": 0, "disable-keep-alive": True})
+        self.assertTrue(changed)
+        for key, val in DEFAULT_MIHOMO_STABILITY_OPTIONS.items():
+            self.assertEqual(cfg[key], val)
+
+        custom_cfg, custom_changed = ensure_mihomo_stability_options(
+            {
+                "keep-alive-idle": 30,
+                "keep-alive-interval": 25,
+                "disable-keep-alive": False,
+                "unified-delay": False,
+            }
+        )
+        self.assertFalse(custom_changed)
+        self.assertEqual(custom_cfg["keep-alive-idle"], 30)
+        self.assertEqual(custom_cfg["keep-alive-interval"], 25)
+        self.assertFalse(custom_cfg["unified-delay"])
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            raw_yaml = root / "config.yaml"
+            raw_yaml.write_text(
+                yaml.safe_dump({"mixed-port": 7893, "proxies": []}, allow_unicode=True, sort_keys=False),
+                encoding="utf-8",
+            )
+            self.assertTrue(ensure_mihomo_config_file_stability(raw_yaml))
+            self.assertFalse(ensure_mihomo_config_file_stability(raw_yaml))
+            reloaded = yaml.safe_load(raw_yaml.read_text(encoding="utf-8"))
+            for key, val in DEFAULT_MIHOMO_STABILITY_OPTIONS.items():
+                self.assertEqual(reloaded.get(key), val)
+            keys = list(reloaded.keys())
+            self.assertLess(keys.index("keep-alive-idle"), keys.index("proxies"))
+
+            gen_path = write_channel_mihomo_config(
+                "demo",
+                17895,
+                19095,
+                "DEMO",
+                [{"name": "n1", "type": "vless", "server": "example.com", "port": 443}],
+                runtime_dir=root / "rt",
+            )
+            gen_cfg = yaml.safe_load(gen_path.read_text(encoding="utf-8"))
+            for key, val in DEFAULT_MIHOMO_STABILITY_OPTIONS.items():
+                self.assertEqual(gen_cfg.get(key), val)
 
     def test_switch_node_closes_stale_connections(self):
         with patch("src.clash_client.api_put") as mock_put, \
