@@ -378,6 +378,37 @@
     font-size: 13px; font-weight: 600; opacity: 0; pointer-events: none; transition: opacity 0.2s; z-index: 1000;
   }
   .toast.show { opacity: 1; }
+  .timer-list { display: flex; flex-direction: column; gap: 5px; margin-top: 8px; }
+  .timer-head { display: flex; align-items: center; justify-content: space-between; font-size: 11.5px; color: var(--muted); }
+  .timer-chip {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 5px 8px; border-radius: 8px; font-size: 12px;
+    background: rgba(14, 116, 144, 0.16); border: 1px solid rgba(56, 189, 248, 0.35); color: #e0f2fe;
+  }
+  .timer-chip.soon {
+    background: rgba(180, 83, 9, 0.22); border-color: rgba(251, 191, 36, 0.5); color: #fef3c7;
+  }
+  .timer-chip.due {
+    background: rgba(153, 27, 27, 0.32); border-color: rgba(248, 113, 113, 0.65); color: #fee2e2; font-weight: 600;
+  }
+  .timer-main { display: flex; flex-direction: column; min-width: 0; }
+  .timer-lbl { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .timer-meta { font-size: 11px; opacity: 0.85; }
+  .timer-acts { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+  .preset-row { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 10px; }
+  .preset-btn { padding: 4px 9px; font-size: 12px; border-radius: 7px; }
+  .close-win-item {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 7px 10px; border-radius: 8px; background: rgba(11, 16, 27, 0.45);
+    border: 1px solid var(--border); margin-bottom: 6px; font-size: 12.5px; cursor: pointer;
+  }
+  .guide-card { margin-top: 22px; }
+  .guide-lead { font-size: 13px; color: #fde68a; background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.35); border-radius: 10px; padding: 9px 12px; margin: 0; }
+  .guide-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; }
+  .guide-item { background: rgba(11, 16, 27, 0.48); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; font-size: 12.5px; color: #cbd5e1; }
+  .guide-item h4 { margin: 0 0 8px; font-size: 13.5px; color: var(--text); }
+  .guide-item ol { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 5px; }
+  .guide-item li strong { color: #e2e8f0; }
 </style>
 </head>
 <body>
@@ -663,6 +694,42 @@
       </div>
     </div>
   </div>
+
+  <!-- 页面底部通用熔断与断网处理指南 -->
+  <div id="troubleshooting-guide" class="card guide-card">
+    <div class="ch-header">
+      <div>
+        <div class="ch-title" style="font-size:16px;">熔断与频繁断网处理指南</div>
+        <div class="acc-sub">面向所有使用者的自助排障说明 · 兼顾账号安全与稳定连通</div>
+      </div>
+    </div>
+    <p class="guide-lead">核心原则：遇到熔断或断网时，先看对应通道卡片的状态提示，<strong>切勿在熔断状态下反复直接点「恢复通道」</strong>（否则出口 IP 未通过校验时会立刻再次拉闸）。</p>
+    <div class="guide-grid">
+      <div class="guide-item">
+        <h4>场景一：已触发自动熔断（提示 IP 漂移 / 非可信家宽）</h4>
+        <ol>
+          <li>先核对卡片上的<strong>出口 IP、地区与运营商</strong>，确认不是机房 / 云商 IP，且归属地区正确。</li>
+          <li>如需切换至新 IP，建议先点击告警横幅或卡片上的<strong>「关闭本通道窗口」</strong>，避免同一登录态在几秒内切换出口 IP。</li>
+          <li>确认出口安全后，优先点击<strong>「认可当前 IP 并恢复」</strong>；若需临时绕过名称校验，也可先切至<strong>「严锁单 IP」</strong>，再点<strong>「恢复通道」</strong>，恢复后点<strong>「将当前 IP 设为锁定基准」</strong>。</li>
+        </ol>
+      </div>
+      <div class="guide-item">
+        <h4>场景二：反复探测超时 / 不可达（未熔断）</h4>
+        <ol>
+          <li>这表示当前线路本身抖动或拥堵，守卫会先在同出口备用线路中自动择优切换。</li>
+          <li>建议优先选择<strong>具备多条同出口互备</strong>的节点家族，尽量避开单线节点或已标注「仅网页·AI易断」的线路。</li>
+          <li>若整组同出口线路均持续超时，可点击顶部<strong>「同步最新订阅」</strong>刷新节点，或手动切换至其他可用安全节点并锁定新基准 IP。</li>
+        </ol>
+      </div>
+      <div class="guide-item">
+        <h4>场景三：手头忙碌，临时防打断应急</h4>
+        <ol>
+          <li>若正处于紧急操作阶段、不想被保护机制频繁中断，可临时关闭该通道卡片上的<strong>「漂移自动拉闸」</strong>开关，降级为「仅告警不断流」。</li>
+          <li>完成手头工作后，请及时重新开启<strong>「漂移自动拉闸」</strong>，并在确认归属稳定后切回推荐的锁定模式，确保持续防串 IP。</li>
+        </ol>
+      </div>
+    </div>
+  </div>
 </div>
 
 <!-- 账号手动备注弹窗 -->
@@ -674,6 +741,43 @@
     <div class="modal-actions">
       <button onclick="closeNoteModal()">取消</button>
       <button class="primary" onclick="saveNote()">保存</button>
+    </div>
+  </div>
+</div>
+
+<!-- 账号倒计时提醒弹窗 -->
+<div id="timer-modal" class="modal-mask">
+  <div class="modal">
+    <h3 id="timer-modal-title">添加账号倒计时</h3>
+    <p style="color:var(--muted);">设置后会在后台卡片、悬浮框与悬停信息卡中实时显示剩余时间，开机随总控台常驻。</p>
+    <label style="display:block;font-size:12px;color:var(--muted);margin-bottom:4px;">提醒事项</label>
+    <input type="text" id="timer-label" maxlength="60" placeholder="例如：尝试登录 / 修改密码 / 检查解封">
+    <label style="display:block;font-size:12px;color:var(--muted);margin-top:8px;">快捷设定时间</label>
+    <div class="preset-row">
+      <button type="button" class="preset-btn" onclick="applyTimerPreset('days', 1)">+1天</button>
+      <button type="button" class="preset-btn" onclick="applyTimerPreset('days', 3)">+3天</button>
+      <button type="button" class="preset-btn" onclick="applyTimerPreset('days', 7)">+7天</button>
+      <button type="button" class="preset-btn" onclick="applyTimerPreset('days', 14)">+14天</button>
+      <button type="button" class="preset-btn" onclick="applyTimerPreset('next_mon_10')">下周一 10:00</button>
+    </div>
+    <label style="display:block;font-size:12px;color:var(--muted);margin-bottom:4px;">目标日期与时间</label>
+    <input type="datetime-local" id="timer-target" class="clash-input" style="width:100%;">
+    <div class="modal-actions">
+      <button onclick="closeTimerModal()">取消</button>
+      <button class="primary" onclick="saveTimer()">保存倒计时</button>
+    </div>
+  </div>
+</div>
+
+<!-- 一键关闭本通道窗口弹窗 -->
+<div id="close-ch-modal" class="modal-mask">
+  <div class="modal">
+    <h3 id="close-ch-title">关闭本通道窗口</h3>
+    <p style="color:var(--muted);">换新节点前建议先关闭挂在该通道的网页窗口，避免同一登录态在几秒内切换出口 IP。默认仅勾选浏览器，防止误关桌面软件。</p>
+    <div id="close-ch-list" style="margin:10px 0 4px;"></div>
+    <div class="modal-actions">
+      <button onclick="closeCloseChannelModal()">取消</button>
+      <button class="danger-btn" onclick="confirmCloseChannelWindows()">确认关闭选中窗口</button>
     </div>
   </div>
 </div>
@@ -1150,6 +1254,21 @@ function render() {
   }
 
   // 告警与配置引导横幅
+  const timersMap = state.account_timers || {};
+  const dueTimerCount = Number(state.due_timer_count || 0);
+  const dueItems = [];
+  if (dueTimerCount > 0) {
+    (state.accounts || []).forEach(a => {
+      (timersMap[a.id] || []).forEach(t => {
+        if (t.expired) dueItems.push(`${a.name}·${t.label}`);
+      });
+    });
+    bannerNodes.push(`
+      <div class="banner alert">
+        <span>⏰ 有 ${dueTimerCount} 条账号倒计时已到期：${esc(dueItems.join("、"))}</span>
+      </div>
+    `);
+  }
   const banners = [];
   if (state.using_example_config) {
     banners.push({
@@ -1157,12 +1276,16 @@ function render() {
       text: "当前正在使用示例模板配置。你可以手动复制 config.example.json 为 config.local.json，或让你的 AI Agent 读取 AGENT_SETUP.md 自动完成配置。",
     });
   }
-  (state.alerts || []).forEach(a => banners.push({ level: a.level, text: a.message }));
+  (state.alerts || []).forEach(a => banners.push({ level: a.level, text: a.message, channel: a.channel || "" }));
   (state.health_checks || []).forEach(h => {
     if (h.level === "alert") banners.push({ level: "alert", text: `${h.title}：${h.detail}` });
   });
   banners.forEach(b => {
-    bannerNodes.push(`<div class="banner ${esc(b.level)}"><span>⚠️ ${esc(b.text)}</span></div>`);
+    const chObj = b.channel ? ((state.channels || {})[b.channel] || null) : null;
+    const closeBtn = (chObj && chObj.managed && b.level === "alert")
+      ? `<button class="mini-btn danger-btn" onclick="openCloseChannelModal('${esc(b.channel)}')">关闭本通道窗口</button>`
+      : "";
+    bannerNodes.push(`<div class="banner ${esc(b.level)}"><span>⚠️ ${esc(b.text)}</span>${closeBtn}</div>`);
   });
   document.getElementById("banners").innerHTML = bannerNodes.join("");
 
@@ -1197,6 +1320,32 @@ function render() {
         <span class="${curNote ? "note-text" : "note-empty"}" title="${esc(curNote)}">${curNote ? "📝 " + esc(curNote) : "未填风控/备忘"}</span>
         <button class="mini-btn" onclick="openNoteModalById('${esc(a.id)}')">${curNote ? "修改" : "填写"}</button>
       </div>` : appWarnBlock;
+    const accTimers = timersMap[a.id] || [];
+    const timerRows = accTimers.map(t => {
+      const cls = t.expired ? "due" : (Number(t.remaining_sec || 0) <= 86400 ? "soon" : "");
+      const icon = t.expired ? "⏰" : "⏳";
+      return `
+        <div class="timer-chip ${cls}">
+          <div class="timer-main">
+            <span class="timer-lbl" title="${esc(t.label)}">${icon} ${esc(t.label)}</span>
+            <span class="timer-meta mono">${esc(t.full_text || t.short_text)} · ${esc((t.target_at || "").slice(5, 16))}</span>
+          </div>
+          <div class="timer-acts">
+            <button class="mini-btn" title="编辑倒计时" onclick="openTimerModal('${esc(a.id)}', '${esc(t.id)}')">改</button>
+            <button class="mini-btn" title="完成并移除" onclick="deleteTimer('${esc(a.id)}', '${esc(t.id)}')">✓</button>
+          </div>
+        </div>
+      `;
+    }).join("");
+    const timerBlock = `
+      <div class="timer-list">
+        <div class="timer-head">
+          <span>倒计时提醒${accTimers.length ? `（${accTimers.length}）` : ""}</span>
+          <button class="mini-btn" onclick="openTimerModal('${esc(a.id)}')">＋ 计时</button>
+        </div>
+        ${timerRows}
+      </div>
+    `;
     const urlLine = a.start_url
       ? `<div class="kv-row"><span>默认网址</span><span class="mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:190px;" title="${esc(a.start_url)}">${esc(a.start_url)}</span></div>`
       : "";
@@ -1219,6 +1368,7 @@ function render() {
           ${urlLine}
         </div>
         ${noteBlock}
+        ${timerBlock}
         <div class="acc-foot">
           <span class="status-txt ${a.running ? "on" : "off"}">${a.running ? "● 窗口已打开" : "○ 当前未打开"}</span>
           <div class="card-acts">
@@ -1267,8 +1417,9 @@ function render() {
       ? `<button onclick="setLockMode('${esc(cid)}', '${nextMode}')">${lockMode === "jp_residential" ? "切回严锁单 IP" : "启用动态真家宽锁区"}</button>`
       : "";
     const killBtn = c.killed
-      ? `<button class="primary" onclick="toggleKillState('${esc(cid)}', false)">恢复通道</button>`
+      ? `<button class="primary" onclick="toggleKillState('${esc(cid)}', false)">恢复通道</button><button class="warn-btn" onclick="toggleKillState('${esc(cid)}', false, true)">认可当前 IP 并恢复</button>`
       : `<button class="danger-btn" onclick="toggleKillState('${esc(cid)}', true)">熔断断流</button>`;
+    const closeWinsBtn = `<button class="danger-btn" onclick="openCloseChannelModal('${esc(cid)}')">关闭本通道窗口</button>`;
     const ksChecked = c.kill_switch ? "checked" : "";
     const srcTag = c.source_type === "manual_proxy" ? "独享代理" : "订阅通道";
 
@@ -1302,6 +1453,7 @@ function render() {
           <button class="warn-btn" onclick="lockIp('${esc(cid)}')">将当前 IP 设为锁定基准</button>
           ${modeSwitchBtn}
           ${killBtn}
+          ${closeWinsBtn}
           <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;color:var(--muted);cursor:pointer;">
             <input type="checkbox" ${ksChecked} onchange="setChannelKillSwitch('${esc(cid)}', this.checked)">
             漂移自动拉闸
@@ -1481,6 +1633,151 @@ async function saveNote() {
   }
 }
 
+let pendingTimer = null;
+let pendingCloseChannel = null;
+
+function _toLocalInputValue(dt) {
+  const pad = n => String(n).padStart(2, "0");
+  return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}T${pad(dt.getHours())}:${pad(dt.getMinutes())}`;
+}
+
+function openTimerModal(accId, timerId = "") {
+  const acc = ((state && state.accounts) || []).find(a => a.id === accId);
+  const accName = (acc && acc.name) || accId;
+  pendingTimer = { accId, timerId: timerId || "" };
+  const labelEl = document.getElementById("timer-label");
+  const targetEl = document.getElementById("timer-target");
+  if (timerId) {
+    const t = (((state && state.account_timers) || {})[accId] || []).find(x => x.id === timerId);
+    document.getElementById("timer-modal-title").textContent = `编辑「${accName}」倒计时`;
+    labelEl.value = (t && t.label) || "";
+    targetEl.value = t && t.target_at ? t.target_at.replace(" ", "T").slice(0, 16) : _toLocalInputValue(new Date(Date.now() + 86400000));
+  } else {
+    document.getElementById("timer-modal-title").textContent = `为「${accName}」添加倒计时`;
+    labelEl.value = "";
+    targetEl.value = _toLocalInputValue(new Date(Date.now() + 3 * 86400000));
+  }
+  document.getElementById("timer-modal").classList.add("show");
+  setTimeout(() => labelEl.focus(), 60);
+}
+
+function closeTimerModal() {
+  pendingTimer = null;
+  document.getElementById("timer-modal").classList.remove("show");
+}
+
+function applyTimerPreset(mode, amount) {
+  const now = new Date();
+  let target;
+  if (mode === "days") {
+    target = new Date(now.getTime() + Number(amount || 1) * 86400000);
+  } else if (mode === "next_mon_10") {
+    const day = now.getDay();
+    let diff = (8 - day) % 7;
+    if (diff === 0) diff = 7;
+    target = new Date(now.getFullYear(), now.getMonth(), now.getDate() + diff, 10, 0, 0);
+  } else {
+    target = new Date(now.getTime() + 86400000);
+  }
+  document.getElementById("timer-target").value = _toLocalInputValue(target);
+}
+
+async function saveTimer() {
+  if (!pendingTimer) return;
+  const { accId, timerId } = pendingTimer;
+  const label = document.getElementById("timer-label").value.trim();
+  const rawTarget = document.getElementById("timer-target").value.trim();
+  if (!label) return showToast("请填写提醒事项");
+  if (!rawTarget) return showToast("请选择目标日期和时间");
+  const target_at = rawTarget.replace("T", " ") + (rawTarget.length === 16 ? ":00" : "");
+  try {
+    if (timerId) {
+      await fetchJson(`/api/account/${encodeURIComponent(accId)}/timers/${encodeURIComponent(timerId)}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ label, target_at }),
+      });
+      showToast("已更新倒计时");
+    } else {
+      await fetchJson(`/api/account/${encodeURIComponent(accId)}/timers`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ label, target_at }),
+      });
+      showToast("已添加倒计时");
+    }
+    closeTimerModal();
+    await refresh();
+  } catch (e) {
+    showToast("保存倒计时失败：" + e.message);
+  }
+}
+
+async function deleteTimer(accId, timerId) {
+  try {
+    await fetchJson(`/api/account/${encodeURIComponent(accId)}/timers/${encodeURIComponent(timerId)}`, {
+      method: "DELETE",
+    });
+    showToast("已完成并移除倒计时");
+    await refresh();
+  } catch (e) {
+    showToast("移除倒计时失败：" + e.message);
+  }
+}
+
+function openCloseChannelModal(chId) {
+  const ch = ((state && state.channels) || {})[chId] || {};
+  const chAccs = ((state && state.accounts) || []).filter(a => a.channel === chId);
+  pendingCloseChannel = chId;
+  document.getElementById("close-ch-title").textContent = `关闭「${ch.label || chId}」下的窗口`;
+  const listEl = document.getElementById("close-ch-list");
+  if (!chAccs.length) {
+    listEl.innerHTML = '<div style="color:var(--muted);font-size:13px;">该通道暂未绑定任何窗口或软件。</div>';
+  } else {
+    listEl.innerHTML = chAccs.map(a => {
+      const isApp = a.kind === "app";
+      const running = Boolean(a.running);
+      const checked = (!isApp && running) ? "checked" : "";
+      const tag = isApp ? "桌面软件（默认不勾选）" : "浏览器窗口";
+      const stTxt = running ? "运行中" : "未打开";
+      return `
+        <label class="close-win-item">
+          <span style="display:inline-flex;align-items:center;gap:8px;">
+            <input type="checkbox" class="close-ch-chk" value="${esc(a.id)}" ${checked}>
+            <span>${esc(a.flag || "🌐")} ${esc(a.name)}</span>
+          </span>
+          <span style="font-size:11.5px;color:var(--muted);">${esc(tag)} · ${esc(stTxt)}</span>
+        </label>
+      `;
+    }).join("");
+  }
+  document.getElementById("close-ch-modal").classList.add("show");
+}
+
+function closeCloseChannelModal() {
+  pendingCloseChannel = null;
+  document.getElementById("close-ch-modal").classList.remove("show");
+}
+
+async function confirmCloseChannelWindows() {
+  if (!pendingCloseChannel) return;
+  const chId = pendingCloseChannel;
+  const ids = Array.from(document.querySelectorAll(".close-ch-chk:checked")).map(el => el.value);
+  if (!ids.length) return showToast("请至少勾选一个要关闭的窗口");
+  try {
+    const res = await fetchJson(`/api/channel/${encodeURIComponent(chId)}/close-windows`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ account_ids: ids }),
+    });
+    closeCloseChannelModal();
+    showToast(res.message || "已发送关闭指令");
+    setTimeout(refresh, 700);
+  } catch (e) {
+    showToast("关闭窗口失败：" + e.message);
+  }
+}
+
 async function syncSubscription() {
   const btn = document.getElementById("btn-sync");
   btn.disabled = true; btn.textContent = "同步中...";
@@ -1624,12 +1921,19 @@ async function setChannelKillSwitch(chId, enabled) {
   }
 }
 
-async function toggleKillState(chId, shouldKill) {
+async function toggleKillState(chId, shouldKill, acceptCurrentIp = false) {
   if (shouldKill && !confirm("确认立即熔断该通道？本地代理端口将停止监听，已打开窗口也会断流。")) return;
   try {
     const endpoint = shouldKill ? "kill" : "resume";
-    await fetchJson(`/api/channel/${encodeURIComponent(chId)}/${endpoint}`, { method: "POST" });
-    showToast(shouldKill ? "通道已熔断停流" : "通道已恢复运行");
+    const opts = shouldKill
+      ? { method: "POST" }
+      : {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ accept_current_ip: Boolean(acceptCurrentIp) }),
+        };
+    await fetchJson(`/api/channel/${encodeURIComponent(chId)}/${endpoint}`, opts);
+    showToast(shouldKill ? "通道已熔断停流" : (acceptCurrentIp ? "已认可当前 IP 并恢复通道" : "通道已恢复运行"));
     await refresh();
   } catch (e) {
     showToast("操作失败：" + e.message);

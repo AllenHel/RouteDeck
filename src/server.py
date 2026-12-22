@@ -291,7 +291,22 @@ def make_handler(engine: GuardEngine):
                     self._send_json(res, 200 if res.get("ok") else 400)
                 elif path.startswith("/api/channel/") and path.endswith("/resume"):
                     ch_id = urllib.parse.unquote(path.split("/")[3])
-                    res = engine.resume_channel(ch_id)
+                    body = self._read_body()
+                    accept_cur = bool(body.get("accept_current_ip", False))
+                    res = engine.resume_channel(ch_id, accept_current_ip=accept_cur)
+                    self._send_json(res, 200 if res.get("ok") else 400)
+                elif path.startswith("/api/channel/") and path.endswith("/close-windows"):
+                    ch_id = urllib.parse.unquote(path.split("/")[3])
+                    if ch_id not in CHANNELS:
+                        return self._send_json({"ok": False, "error": "未知通道"}, 404)
+                    body = self._read_body()
+                    inc_apps = bool(body.get("include_apps", False))
+                    acc_ids = body.get("account_ids")
+                    if acc_ids is not None and not isinstance(acc_ids, list):
+                        return self._send_json({"ok": False, "error": "account_ids 参数无效"}, 400)
+                    res = window_manager.close_channel_windows(
+                        ch_id, include_apps=inc_apps, account_ids=acc_ids
+                    )
                     self._send_json(res, 200 if res.get("ok") else 400)
                 elif path.startswith("/api/window/") and path.endswith("/open"):
                     acc_id = path.split("/")[3]
@@ -305,9 +320,20 @@ def make_handler(engine: GuardEngine):
                     res = window_manager.sync_taskbar_groups(force=True)
                     self._send_json(res, 200 if res.get("ok") else 500)
                 elif path.startswith("/api/account/") and path.endswith("/note"):
-                    acc_id = path.split("/")[3]
+                    acc_id = urllib.parse.unquote(path.split("/")[3])
                     body = self._read_body()
                     res = engine.set_account_note(acc_id, str(body.get("note") or ""))
+                    self._send_json(res, 200 if res.get("ok") else 400)
+                elif len(parts) == 4 and parts[0] == "api" and parts[1] == "account" and parts[3] == "timers":
+                    acc_id = parts[2]
+                    body = self._read_body()
+                    res = engine.add_account_timer(
+                        acc_id,
+                        label=str(body.get("label") or ""),
+                        target_at=str(body.get("target_at") or ""),
+                        offset_days=body.get("offset_days"),
+                        offset_hours=body.get("offset_hours"),
+                    )
                     self._send_json(res, 200 if res.get("ok") else 400)
                 elif path == "/api/dock/show":
                     res = show_or_launch_dock()
@@ -351,6 +377,15 @@ def make_handler(engine: GuardEngine):
                     body = self._read_body()
                     res = config_manager.update_account(parts[2], body, engine=engine)
                     self._send_json(res, 200 if res.get("ok") else 400)
+                elif len(parts) == 5 and parts[0] == "api" and parts[1] == "account" and parts[3] == "timers":
+                    body = self._read_body()
+                    res = engine.update_account_timer(
+                        parts[2],
+                        parts[4],
+                        label=str(body.get("label") or ""),
+                        target_at=str(body.get("target_at") or ""),
+                    )
+                    self._send_json(res, 200 if res.get("ok") else 400)
                 else:
                     self._send_json({"error": "接口不存在"}, 404)
             except Exception as exc:
@@ -371,6 +406,9 @@ def make_handler(engine: GuardEngine):
                     self._send_json(res, 200 if res.get("ok") else 400)
                 elif len(parts) == 3 and parts[0] == "api" and parts[1] == "accounts":
                     res = config_manager.delete_account(parts[2], engine=engine)
+                    self._send_json(res, 200 if res.get("ok") else 400)
+                elif len(parts) == 5 and parts[0] == "api" and parts[1] == "account" and parts[3] == "timers":
+                    res = engine.delete_account_timer(parts[2], parts[4])
                     self._send_json(res, 200 if res.get("ok") else 400)
                 else:
                     self._send_json({"error": "接口不存在"}, 404)

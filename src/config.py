@@ -22,7 +22,7 @@ from .core.managed_apps import (
     normalize_app_args,
     save_managed_app_record as _save_managed_app_record,
 )
-from .ui.geometry import compute_dock_rect, compute_drawer_badge_rect
+from .ui.geometry import compute_dock_rect, compute_drawer_badge_rect, compute_hover_card_rect
 
 IS_WINDOWS = sys.platform == "win32"
 IS_MACOS = sys.platform == "darwin"

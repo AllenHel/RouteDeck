@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import signal
 import subprocess
 import time
 from typing import Callable, Optional
@@ -946,3 +947,93 @@ def run_health_check() -> list[dict]:
         })
 
     return checks
+
+
+def close_channel_windows(
+    ch_id: str,
+    include_apps: bool = False,
+    account_ids: Optional[list[str]] = None,
+    accounts: Optional[list[dict]] = None,
+    ps_reader: Optional[Callable[[], dict[int, str]]] = None,
+    kill_fn: Optional[Callable[[int, int], None]] = None,
+) -> dict:
+    """优雅关闭 macOS 上指定通道选中的账号窗口或托管桌面软件（发 SIGTERM，绝不误杀其他通道）。"""
+    acc_list = list(accounts if accounts is not None else ACCOUNTS)
+    wanted_ids = {str(x) for x in (account_ids or []) if str(x).strip()}
+    targets: list[dict] = []
+    for acc in acc_list:
+        if acc.get("channel") != ch_id:
+            continue
+        if wanted_ids:
+            if acc.get("id") not in wanted_ids:
+                continue
+        elif not include_apps and acc.get("kind") != "chrome":
+            continue
+        targets.append(acc)
+
+    if not targets:
+        return {
+            "ok": True,
+            "channel": ch_id,
+            "closed_accounts": [],
+            "closed_windows": 0,
+            "message": "该通道下没有需要关闭的目标窗口",
+        }
+
+    cmdlines = ps_reader() if ps_reader is not None else _read_ps_cmdlines()
+    classified = _classify_chrome_pids_mac(cmdlines, accounts=acc_list)
+    app_pids_map = _snapshot_app_pids(cmdlines, accounts=acc_list)
+    do_kill = kill_fn if kill_fn is not None else os.kill
+
+    closed_accounts: list[str] = []
+    closed_names: list[str] = []
+    closed_windows = 0
+
+    for acc in targets:
+        aid = acc["id"]
+        target_pids: set[int] = set()
+        if acc.get("kind") == "app":
+            exe_key = str(acc.get("process_name") or "").lower()
+            target_pids = set(app_pids_map.get(exe_key, set()))
+        else:
+            iso = classified.get("isolated_pids", {}).get(aid) or set()
+            if iso:
+                target_pids = set(iso)
+            else:
+                prof = str(acc.get("profile_dir") or "").strip()
+                shared_port_pids = classified.get("shared_pids", {}).get(int(acc.get("port") or 0)) or set()
+                if prof and shared_port_pids:
+                    target_pids = {
+                        pid
+                        for pid in shared_port_pids
+                        if f"--profile-directory={prof}" in str(cmdlines.get(pid) or "")
+                    }
+        sent = 0
+        for pid in sorted(target_pids):
+            try:
+                do_kill(int(pid), signal.SIGTERM)
+                sent += 1
+            except Exception:
+                continue
+        if acc.get("kind") == "app" and sent > 0:
+            try:
+                clear_managed_app_record(aid)
+            except Exception:
+                pass
+        if sent > 0:
+            closed_windows += sent
+            closed_accounts.append(aid)
+            closed_names.append(str(acc.get("name") or aid))
+
+    if closed_accounts:
+        msg = f"已发送关闭指令：{'、'.join(closed_names)}（共 {closed_windows} 个进程）"
+        append_log(f"[{ch_id}] {msg}")
+    else:
+        msg = "所选账号当前没有打开中的进程"
+    return {
+        "ok": True,
+        "channel": ch_id,
+        "closed_accounts": closed_accounts,
+        "closed_windows": closed_windows,
+        "message": msg,
+    }

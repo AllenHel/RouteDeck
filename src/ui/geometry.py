@@ -65,3 +65,42 @@ def compute_dock_rect(
     ex = max(6, min(raw_ex, max(6, sw - ew - 6)))
     ey = max(6, min(cy, max(6, sh - eh - 6)))
     return int(ex), int(ey), int(ew), int(eh)
+
+
+def compute_hover_card_rect(
+    panel_rect: list[int] | tuple[int, int, int, int],
+    anchor_y: int,
+    card_w: int,
+    card_h: int,
+    screen_w: int,
+    screen_h: int,
+    gap: int = 8,
+) -> tuple[int, int, int, int]:
+    """计算鼠标悬停账号信息卡位置：严格放在悬浮面板外侧，确保与面板零重叠且不越界。"""
+    px, _py, pw, _ph = [int(v) for v in panel_rect[:4]]
+    sw = max(320, int(screen_w))
+    sh = max(240, int(screen_h))
+    cw = min(max(120, int(card_w)), sw - 16)
+    ch = min(max(60, int(card_h)), sh - 16)
+    g = max(4, int(gap))
+
+    left_x = px - cw - g
+    right_x = px + pw + g
+    panel_on_right = (px + pw / 2.0) >= (sw / 2.0)
+    if panel_on_right:
+        if left_x >= 8:
+            x = left_x
+        elif right_x + cw <= sw - 8:
+            x = right_x
+        else:
+            x = max(8, min(left_x, sw - cw - 8))
+    else:
+        if right_x + cw <= sw - 8:
+            x = right_x
+        elif left_x >= 8:
+            x = left_x
+        else:
+            x = max(8, min(right_x, sw - cw - 8))
+
+    y = max(8, min(int(anchor_y), max(8, sh - ch - 8)))
+    return int(x), int(y), int(cw), int(ch)

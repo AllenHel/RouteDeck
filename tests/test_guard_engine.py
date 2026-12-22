@@ -1,26 +1,34 @@
 # -*- coding: utf-8 -*-
 """核心守卫逻辑（方案 A）、通用订阅清洗、示例配置与图标生成单元测试。"""
 
+from datetime import datetime
+import io
 import json
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
+import urllib.error
 import yaml
 
 from src.clash_client import (
     DEFAULT_MIHOMO_STABILITY_OPTIONS,
     _merge_proxies,
+    _parse_exit_ip_payload,
+    clear_exit_ip_geo_cache,
     ensure_mihomo_config_file_stability,
     ensure_mihomo_stability_options,
     filter_subscription_proxies,
+    get_exit_ip_info,
     switch_node,
     sync_from_clash_verge,
 )
 from src.config_manager import write_channel_mihomo_config
 from src.guard_engine import (
     GuardEngine,
+    format_timer_remaining,
     get_same_family_candidates,
+    is_trusted_residential,
     normalize_node_family,
     rank_same_family_candidates,
 )
@@ -679,6 +687,341 @@ class TestSubscriptionAndExample(unittest.TestCase):
             for p in icons.values():
                 self.assertTrue(p.exists())
                 self.assertGreater(p.stat().st_size, 500)
+
+
+class TestGeoFallbackResumeAndTimers(unittest.TestCase):
+    def setUp(self):
+        clear_exit_ip_geo_cache()
+
+    def tearDown(self):
+        clear_exit_ip_geo_cache()
+
+    def _jp_cfg(self):
+        return {
+            "jp": {
+                "id": "jp",
+                "label": "日本家宽",
+                "region": "日本",
+                "port": 17893,
+                "ctrl_port": 19093,
+                "group": "JP",
+                "managed": True,
+                "default_locked_ip": "203.0.113.10",
+                "default_lock_mode": "jp_residential",
+                "trusted_country": "JP",
+                "trusted_isp_keywords": ["biglobe", "sony", "ntt"],
+                "blocked_isp_keywords": ["amazon", "aws", "sakura", "fiberstate"],
+            }
+        }
+
+    def test_parse_exit_ip_payload_all_sources(self):
+        p1 = _parse_exit_ip_payload(
+            "ipinfo",
+            {"ip": "203.0.113.1", "city": "Tokyo", "region": "Tokyo", "country": "JP", "org": "AS2518 BIGLOBE"},
+        )
+        self.assertEqual((p1["ip"], p1["country"], p1["org"], p1["asn"]), ("203.0.113.1", "JP", "AS2518 BIGLOBE", "AS2518"))
+
+        p2 = _parse_exit_ip_payload(
+            "ipwhois",
+            {
+                "success": True,
+                "ip": "203.0.113.2",
+                "city": "Yokohama",
+                "region": "Kanagawa",
+                "country_code": "JP",
+                "connection": {"asn": 2518, "org": "BIGLOBE Inc."},
+            },
+        )
+        self.assertEqual((p2["ip"], p2["country"], p2["org"]), ("203.0.113.2", "JP", "AS2518 BIGLOBE Inc."))
+        self.assertIsNone(_parse_exit_ip_payload("ipwhois", {"success": False, "ip": "203.0.113.2"}))
+
+        p3 = _parse_exit_ip_payload(
+            "ipapi",
+            {
+                "status": "success",
+                "query": "203.0.113.3",
+                "city": "Osaka",
+                "regionName": "Osaka",
+                "countryCode": "JP",
+                "as": "AS2527 Sony Network",
+            },
+        )
+        self.assertEqual((p3["ip"], p3["country"], p3["org"]), ("203.0.113.3", "JP", "AS2527 Sony Network"))
+        self.assertIsNone(_parse_exit_ip_payload("ipapi", {"status": "fail"}))
+
+        p4 = _parse_exit_ip_payload("ipify", {"ip": "203.0.113.4"})
+        self.assertEqual((p4["ip"], p4["country"], p4["org"]), ("203.0.113.4", "", ""))
+
+    def test_ipwhois_prefers_isp_over_registry_org(self):
+        parsed = _parse_exit_ip_payload(
+            "ipwhois",
+            {
+                "success": True,
+                "ip": "203.0.113.88",
+                "city": "Sapporo",
+                "region": "Hokkaido",
+                "country_code": "JP",
+                "connection": {
+                    "asn": 2518,
+                    "org": "Japan Network Information Center",
+                    "isp": "BIGLOBE Inc.",
+                    "domain": "biglobe.co.jp",
+                },
+            },
+        )
+        self.assertEqual(parsed["org"], "AS2518 BIGLOBE Inc.")
+        self.assertEqual(parsed["asn"], "AS2518")
+        self.assertEqual(parsed["isp"], "BIGLOBE Inc.")
+        self.assertEqual(parsed["domain"], "biglobe.co.jp")
+
+        ipapi_parsed = _parse_exit_ip_payload(
+            "ipapi",
+            {
+                "status": "success",
+                "query": "203.0.113.88",
+                "city": "Sapporo",
+                "regionName": "Hokkaido",
+                "countryCode": "JP",
+                "as": "AS2518 Japan Network Information Center",
+                "isp": "BIGLOBE Inc.",
+            },
+        )
+        self.assertEqual(ipapi_parsed["org"], "AS2518 BIGLOBE Inc.")
+        self.assertEqual(ipapi_parsed["asn"], "AS2518")
+
+    def test_is_trusted_residential_accepts_jp_asn_even_when_org_is_jpnic(self):
+        ch_cfg = self._jp_cfg()["jp"]
+        ok, reason = is_trusted_residential(
+            {"ip": "203.0.113.88", "country": "JP", "org": "AS2518 Japan Network Information Center"},
+            ch_cfg,
+        )
+        self.assertTrue(ok, reason)
+
+        ok_unknown_asn, _ = is_trusted_residential(
+            {"ip": "203.0.113.89", "country": "JP", "org": "AS64512 Japan Network Information Center"},
+            ch_cfg,
+        )
+        self.assertFalse(ok_unknown_asn)
+
+        ok_dc, reason_dc = is_trusted_residential(
+            {"ip": "203.0.113.90", "country": "JP", "org": "AS16509 Amazon"},
+            ch_cfg,
+        )
+        self.assertFalse(ok_dc)
+        self.assertIn("黑名单", reason_dc)
+
+        # 黑名单必须高于 ASN 白名单一票否决
+        ok_mixed, _ = is_trusted_residential(
+            {"ip": "203.0.113.91", "country": "JP", "org": "AS2518 BIGLOBE", "domain": "hosting.example"},
+            {**ch_cfg, "blocked_isp_keywords": ["hosting"]},
+        )
+        self.assertFalse(ok_mixed)
+
+    def test_exit_ip_geo_cache_avoids_repeated_geo_queries_and_cools_429(self):
+        calls: list[str] = []
+
+        class _FakeResp(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        class _FakeOpener:
+            def open(self, url, timeout=8.0):
+                calls.append(url)
+                if "ipinfo.io" in url:
+                    raise urllib.error.HTTPError(url, 429, "Too Many Requests", {}, None)
+                if "ipwho.is" in url:
+                    payload = {
+                        "success": True,
+                        "ip": "203.0.113.77",
+                        "city": "Sapporo",
+                        "region": "Hokkaido",
+                        "country_code": "JP",
+                        "connection": {
+                            "asn": 2518,
+                            "org": "Japan Network Information Center",
+                            "isp": "BIGLOBE Inc.",
+                            "domain": "biglobe.co.jp",
+                        },
+                    }
+                    return _FakeResp(json.dumps(payload).encode("utf-8"))
+                if "api.ipify.org" in url:
+                    return _FakeResp(json.dumps({"ip": "203.0.113.77"}).encode("utf-8"))
+                raise AssertionError(f"unexpected url: {url}")
+
+        with patch("src.clash_client.urllib.request.build_opener", return_value=_FakeOpener()):
+            first = get_exit_ip_info(17893)
+            self.assertEqual(first["ip"], "203.0.113.77")
+            self.assertEqual(first["org"], "AS2518 BIGLOBE Inc.")
+            self.assertEqual(sum(1 for u in calls if "ipinfo.io" in u), 1)
+            self.assertEqual(sum(1 for u in calls if "ipwho.is" in u), 1)
+
+            calls.clear()
+            second = get_exit_ip_info(17893)
+            self.assertEqual(second["ip"], "203.0.113.77")
+            self.assertEqual(second["org"], "AS2518 BIGLOBE Inc.")
+            # 命中按 IP 缓存后，仅请求轻量 ipify，不再重复调用外部归属地接口
+            self.assertEqual(calls, ["https://api.ipify.org?format=json"])
+
+            # 强制清端口记录验证 429 源冷却（不再打 ipinfo）
+            calls.clear()
+            from src import clash_client as cc_mod
+            with cc_mod._GEO_CACHE_LOCK:
+                cc_mod._PORT_LAST_IP.pop(17893, None)
+            third = get_exit_ip_info(17893)
+            self.assertEqual(third["org"], "AS2518 BIGLOBE Inc.")
+            self.assertEqual(sum(1 for u in calls if "ipinfo.io" in u), 0)
+            self.assertEqual(sum(1 for u in calls if "ipwho.is" in u), 1)
+
+    def test_jp_residential_missing_geo_never_false_kills(self):
+        stopped = []
+        ip_ref = [{"ip": "203.0.113.10", "country": "JP", "city": "Tokyo", "org": "AS2518 BIGLOBE Inc."}]
+        with tempfile.TemporaryDirectory() as td:
+            eng = GuardEngine(
+                state_file=Path(td) / "state.json",
+                channels=self._jp_cfg(),
+                accounts=[{"id": "acc_jp", "name": "JP", "channel": "jp", "kind": "chrome"}],
+                port_check_fn=lambda _p: True,
+                get_group_fn=lambda _c, _g: {"current": "node1", "all": ["node1"]},
+                switch_node_fn=lambda _c, _g, _n: {},
+                get_exit_ip_fn=lambda _p: ip_ref[0],
+                test_delay_fn=lambda _c, _n: 200,
+                stop_channel_fn=lambda cid, _p: stopped.append(cid) or True,
+                sleep_fn=lambda _s: None,
+                log_fn=lambda _m: None,
+            )
+            self.assertTrue(eng.set_kill_switch("jp", True)["ok"])
+            self.assertEqual(eng.check_channel("jp")["status"], "ok")
+
+            # 1. 已验证过的 IP 在归属地源超时时应继续放行并保留已知归属地信息
+            ip_ref[0] = {"ip": "203.0.113.10", "country": "", "org": ""}
+            snap_cached = eng.check_channel("jp")
+            self.assertEqual(snap_cached["status"], "ok")
+            self.assertTrue(snap_cached["ip_matched"])
+            self.assertEqual(snap_cached["ip_info"]["org"], "AS2518 BIGLOBE Inc.")
+            self.assertEqual(stopped, [])
+
+            # 2. 全新未知 IP 且归属地缺失 -> 仅亮 warning 观察，绝不触发 ip_drift / kill_switch
+            ip_ref[0] = {"ip": "203.0.113.88", "country": "", "org": ""}
+            snap_unknown = eng.check_channel("jp")
+            self.assertEqual(snap_unknown["status"], "warning")
+            self.assertIsNone(snap_unknown["ip_matched"])
+            self.assertFalse(snap_unknown["killed"])
+            self.assertEqual(stopped, [])
+
+    def test_resume_channel_accept_current_ip_avoids_relock_loop(self):
+        listening = [True]
+        ip_ref = [{"ip": "203.0.113.10", "country": "JP", "org": "AS2518 BIGLOBE Inc."}]
+        strict_cfg = self._jp_cfg()
+        strict_cfg["jp"]["default_lock_mode"] = "strict_ip"
+        with tempfile.TemporaryDirectory() as td:
+            eng = GuardEngine(
+                state_file=Path(td) / "state.json",
+                channels=strict_cfg,
+                accounts=[{"id": "acc_jp", "name": "JP", "channel": "jp", "kind": "chrome"}],
+                port_check_fn=lambda _p: listening[0],
+                get_group_fn=lambda _c, _g: {"current": "node1", "all": ["node1"]},
+                switch_node_fn=lambda _c, _g, _n: {},
+                get_exit_ip_fn=lambda _p: ip_ref[0],
+                test_delay_fn=lambda _c, _n: 210,
+                respawn_fn=lambda _cid, _n: listening.__setitem__(0, True) or True,
+                stop_channel_fn=lambda _cid, _p: listening.__setitem__(0, False) or True,
+                sleep_fn=lambda _s: None,
+                log_fn=lambda _m: None,
+            )
+            eng.set_kill_switch("jp", True)
+            self.assertEqual(eng.check_channel("jp")["status"], "ok")
+
+            # IP 变更触发自动熔断
+            ip_ref[0] = {"ip": "203.0.113.66", "country": "JP", "org": "AS2518 BIGLOBE Inc."}
+            self.assertTrue(eng.check_channel("jp")["killed"])
+
+            # 认可当前 IP 并恢复后，基准 IP 更新为 203.0.113.66 且不再被秒掐
+            res = eng.resume_channel("jp", accept_current_ip=True)
+            self.assertTrue(res["ok"])
+            self.assertFalse(res["snapshot"]["killed"])
+            self.assertEqual(res["snapshot"]["status"], "ok")
+            self.assertEqual(res["snapshot"]["locked_ip"], "203.0.113.66")
+
+    def test_resume_accept_current_ip_records_override_and_blocks_datacenter(self):
+        listening = [True]
+        ip_ref = [{"ip": "203.0.113.10", "country": "JP", "org": "AS2518 BIGLOBE Inc."}]
+        with tempfile.TemporaryDirectory() as td:
+            eng = GuardEngine(
+                state_file=Path(td) / "state.json",
+                channels=self._jp_cfg(),
+                accounts=[{"id": "acc_jp", "name": "JP", "channel": "jp", "kind": "chrome"}],
+                port_check_fn=lambda _p: listening[0],
+                get_group_fn=lambda _c, _g: {"current": "node1", "all": ["node1"]},
+                switch_node_fn=lambda _c, _g, _n: {},
+                get_exit_ip_fn=lambda _p: ip_ref[0],
+                test_delay_fn=lambda _c, _n: 210,
+                respawn_fn=lambda _cid, _n: listening.__setitem__(0, True) or True,
+                stop_channel_fn=lambda _cid, _p: listening.__setitem__(0, False) or True,
+                sleep_fn=lambda _s: None,
+                log_fn=lambda _m: None,
+            )
+            eng.set_kill_switch("jp", True)
+            self.assertEqual(eng.check_channel("jp")["status"], "ok")
+
+            # 冷门日本宽带名未在白名单 -> 自动熔断
+            ip_ref[0] = {"ip": "203.0.113.55", "country": "JP", "org": "AS64555 Small Local Fiber"}
+            self.assertTrue(eng.check_channel("jp")["killed"])
+
+            # 人工点击「认可当前 IP 并恢复」后写入 override，复查保持 ok 不再死循环
+            res = eng.resume_channel("jp", accept_current_ip=True)
+            self.assertTrue(res["ok"])
+            self.assertFalse(res["snapshot"]["killed"])
+            self.assertEqual(res["snapshot"]["status"], "ok")
+            self.assertEqual(res["snapshot"]["locked_ip"], "203.0.113.55")
+            self.assertEqual(eng.check_channel("jp")["status"], "ok")
+
+            # 命中机房黑名单 -> 即使人工点击认可也坚决拒绝覆盖并再次拦停
+            ip_ref[0] = {"ip": "203.0.113.99", "country": "JP", "org": "AS16509 Amazon AWS"}
+            self.assertTrue(eng.check_channel("jp")["killed"])
+            res_dc = eng.resume_channel("jp", accept_current_ip=True)
+            self.assertTrue(res_dc["snapshot"]["killed"])
+            self.assertEqual(res_dc["snapshot"]["locked_ip"], "203.0.113.55")
+
+    def test_account_timers_format_crud_and_persistence(self):
+        ref = datetime(2026, 12, 22, 10, 0, 0)
+        rem_days = format_timer_remaining("2026-12-28 10:00:00", now=ref)
+        self.assertFalse(rem_days["expired"])
+        self.assertEqual(rem_days["short_text"], "剩6天0时")
+        rem_due = format_timer_remaining("2026-12-22 09:59:00", now=ref)
+        self.assertTrue(rem_due["expired"])
+        self.assertEqual(rem_due["short_text"], "已到期")
+
+        accs = [
+            {"id": "acc_demo_us", "name": "示例大号", "channel": "jp", "kind": "chrome"},
+            {"id": "app_demo", "name": "示例应用", "channel": "jp", "kind": "app"},
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            state_path = Path(td) / "state.json"
+            eng = GuardEngine(state_file=state_path, channels=self._jp_cfg(), accounts=accs, log_fn=lambda _m: None)
+            added = eng.add_account_timer("acc_demo_us", "尝试登录", target_at="2020-01-01 10:00:00")
+            self.assertTrue(added["ok"])
+            tid = added["timer"]["id"]
+            self.assertEqual(added["due_timer_count"], 1)
+
+            added_app = eng.add_account_timer("app_demo", "检查更新", offset_days=3)
+            self.assertTrue(added_app["ok"])
+
+            updated = eng.update_account_timer("acc_demo_us", tid, "修改密码", "2099-12-28 10:00:00")
+            self.assertTrue(updated["ok"])
+            self.assertEqual(updated["due_timer_count"], 0)
+            self.assertEqual(updated["account_timers"]["acc_demo_us"][0]["label"], "修改密码")
+
+            eng2 = GuardEngine(state_file=state_path, channels=self._jp_cfg(), accounts=accs, log_fn=lambda _m: None)
+            snap = eng2.get_snapshot()
+            self.assertEqual(snap["account_timers"]["acc_demo_us"][0]["label"], "修改密码")
+            self.assertEqual(len(snap["account_timers"]["app_demo"]), 1)
+
+            deleted = eng2.delete_account_timer("acc_demo_us", tid)
+            self.assertTrue(deleted["ok"])
+            self.assertNotIn("acc_demo_us", deleted["account_timers"])
 
 
 if __name__ == "__main__":

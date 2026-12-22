@@ -5,7 +5,11 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
+import re
 import shutil
+import threading
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import yaml
@@ -85,6 +89,46 @@ from .config import (
 )
 
 _DIRECT_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+_GEO_CACHE_LOCK = threading.Lock()
+_GEO_CACHE_TTL_SEC = 1800.0
+_SOURCE_COOLDOWN_SEC = 600.0
+_EXIT_GEO_CACHE: dict[str, tuple[float, dict]] = {}
+_PORT_LAST_IP: dict[int, str] = {}
+_SOURCE_COOLDOWN_UNTIL: dict[str, float] = {}
+_REGISTRY_ORG_HINTS = ("japan network information center", "apnic", "arin", "ripe ncc", "lacnic", "afrinic")
+
+
+def clear_exit_ip_geo_cache() -> None:
+    """清空出口 IP 归属地缓存、端口最近 IP 记录与源限流冷却表。"""
+    with _GEO_CACHE_LOCK:
+        _EXIT_GEO_CACHE.clear()
+        _PORT_LAST_IP.clear()
+        _SOURCE_COOLDOWN_UNTIL.clear()
+
+
+def _extract_asn(value: object) -> str:
+    """从整数或运营商文本中提取标准化 ASN（如 AS2518）。"""
+    if value is None or isinstance(value, bool):
+        return ""
+    if isinstance(value, int):
+        return f"AS{value}" if value > 0 else ""
+    s = str(value).strip()
+    if not s:
+        return ""
+    if s.isdigit():
+        return f"AS{s}" if int(s) > 0 else ""
+    m = re.search(r"\bAS(\d+)\b", s, flags=re.IGNORECASE)
+    return f"AS{m.group(1)}" if m else ""
+
+
+def _strip_asn_prefix(text: str) -> str:
+    return re.sub(r"^\s*AS\d+\s+", "", str(text or "").strip(), flags=re.IGNORECASE).strip()
+
+
+def _is_registry_name(text: str) -> bool:
+    low = str(text or "").strip().lower()
+    return bool(low) and any(h in low for h in _REGISTRY_ORG_HINTS)
 
 
 def _ctrl_base(ctrl_port: int) -> str:
@@ -180,28 +224,205 @@ def reload_config(ctrl_port: int, config_path: Path) -> bool:
     return True
 
 
+def _parse_exit_ip_payload(source: str, data: dict) -> dict | None:
+    """统一解析多源出口 IP / 归属地 JSON 载荷（优先提取真实宽带运营商 isp）。"""
+    if not isinstance(data, dict):
+        return None
+    if source == "ipinfo":
+        ip = str(data.get("ip") or "").strip()
+        if not ip:
+            return None
+        org = str(data.get("org") or "").strip()
+        asn = _extract_asn(org)
+        isp = _strip_asn_prefix(org)
+        return {
+            "ip": ip,
+            "city": str(data.get("city") or ""),
+            "region": str(data.get("region") or ""),
+            "country": str(data.get("country") or ""),
+            "org": org,
+            "isp": isp,
+            "asn": asn,
+            "domain": "",
+        }
+    if source == "ipwhois":
+        if data.get("success") is False:
+            return None
+        ip = str(data.get("ip") or "").strip()
+        if not ip:
+            return None
+        conn = data.get("connection") if isinstance(data.get("connection"), dict) else {}
+        asn = _extract_asn(conn.get("asn"))
+        isp_raw = str(conn.get("isp") or "").strip()
+        org_raw = str(conn.get("org") or data.get("org") or "").strip()
+        domain = str(conn.get("domain") or "").strip()
+        # 优先使用宽带运营商 isp，避免注册局 org（如 Japan Network Information Center）覆盖真家宽名称
+        primary_name = isp_raw or org_raw
+        org = f"{asn} {primary_name}".strip() if asn and primary_name else (asn or primary_name)
+        return {
+            "ip": ip,
+            "city": str(data.get("city") or ""),
+            "region": str(data.get("region") or ""),
+            "country": str(data.get("country_code") or ""),
+            "org": org,
+            "isp": isp_raw or org_raw,
+            "asn": asn,
+            "domain": domain,
+        }
+    if source == "ipapi":
+        if str(data.get("status") or "").lower() != "success":
+            return None
+        ip = str(data.get("query") or "").strip()
+        if not ip:
+            return None
+        as_str = str(data.get("as") or "").strip()
+        isp_raw = str(data.get("isp") or "").strip()
+        org_raw = str(data.get("org") or "").strip()
+        asn = _extract_asn(as_str)
+        preferred_isp = isp_raw or org_raw
+        if not as_str:
+            org = f"{asn} {preferred_isp}".strip() if asn and preferred_isp else preferred_isp
+        elif _is_registry_name(as_str) and preferred_isp and not _is_registry_name(preferred_isp):
+            org = f"{asn} {preferred_isp}".strip() if asn else preferred_isp
+        else:
+            org = as_str
+        return {
+            "ip": ip,
+            "city": str(data.get("city") or ""),
+            "region": str(data.get("regionName") or ""),
+            "country": str(data.get("countryCode") or ""),
+            "org": org,
+            "isp": preferred_isp,
+            "asn": asn,
+            "domain": "",
+        }
+    if source == "ipify":
+        ip = str(data.get("ip") or "").strip()
+        if not ip:
+            return None
+        return {
+            "ip": ip,
+            "city": "",
+            "region": "",
+            "country": "",
+            "org": "",
+            "isp": "",
+            "asn": "",
+            "domain": "",
+        }
+    return None
+
+
+def _get_cached_geo(ip: str, now_mono: float) -> dict | None:
+    if not ip:
+        return None
+    with _GEO_CACHE_LOCK:
+        entry = _EXIT_GEO_CACHE.get(ip)
+        if not entry:
+            return None
+        ts, payload = entry
+        if (now_mono - ts) > _GEO_CACHE_TTL_SEC:
+            _EXIT_GEO_CACHE.pop(ip, None)
+            return None
+        return dict(payload)
+
+
+def _store_cached_geo(proxy_port: int, payload: dict, now_mono: float) -> None:
+    ip = str(payload.get("ip") or "").strip()
+    if not ip:
+        return
+    has_geo = bool(payload.get("country") and (payload.get("org") or payload.get("isp")))
+    with _GEO_CACHE_LOCK:
+        _PORT_LAST_IP[proxy_port] = ip
+        if has_geo:
+            _EXIT_GEO_CACHE[ip] = (now_mono, dict(payload))
+
+
+def _query_exit_ip_source(opener: urllib.request.OpenerDirector, source: str, url: str, timeout: float) -> dict | None:
+    try:
+        with opener.open(url, timeout=timeout) as resp:
+            raw = json.loads(resp.read().decode("utf-8"))
+        parsed = _parse_exit_ip_payload(source, raw)
+        if parsed and parsed.get("ip"):
+            return parsed
+    except urllib.error.HTTPError as exc:
+        if exc.code == 429:
+            with _GEO_CACHE_LOCK:
+                _SOURCE_COOLDOWN_UNTIL[source] = time.monotonic() + _SOURCE_COOLDOWN_SEC
+    except Exception:
+        pass
+    return None
+
+
+def _empty_exit_ip_info() -> dict:
+    return {"ip": None, "city": "", "region": "", "country": "", "org": "", "isp": "", "asn": "", "domain": ""}
+
+
 def get_exit_ip_info(proxy_port: int, timeout: float = 8.0) -> dict:
-    """通过指定本地代理端口探测真实出口 IP 与脱敏归属地信息。"""
+    """通过指定本地代理端口探测真实出口 IP 与归属地（按 IP 缓存 + 429 冷却 + 多源冗余）。"""
     proxy_url = f"http://127.0.0.1:{proxy_port}"
     opener = urllib.request.build_opener(
         urllib.request.ProxyHandler({"http": proxy_url, "https": proxy_url})
     )
-    for url in ("https://ipinfo.io/json", "https://api.ipify.org?format=json"):
-        try:
-            with opener.open(url, timeout=timeout) as resp:
-                d = json.loads(resp.read().decode("utf-8"))
-            ip = (d.get("ip") or "").strip()
-            if ip:
-                return {
-                    "ip": ip,
-                    "city": d.get("city") or "",
-                    "region": d.get("region") or "",
-                    "country": d.get("country") or "",
-                    "org": d.get("org") or "",
-                }
-        except Exception:
-            continue
-    return {"ip": None, "city": "", "region": "", "country": "", "org": ""}
+    geo_sources = (
+        ("ipinfo", "https://ipinfo.io/json"),
+        ("ipwhois", "https://ipwho.is/"),
+        ("ipapi", "http://ip-api.com/json/?fields=status,query,city,regionName,countryCode,org,isp,as"),
+    )
+    ipify_source = ("ipify", "https://api.ipify.org?format=json")
+    now_mono = time.monotonic()
+
+    def _query_geo_sources() -> dict | None:
+        fresh: list[tuple[str, str]] = []
+        cooled: list[tuple[str, str]] = []
+        with _GEO_CACHE_LOCK:
+            cur = time.monotonic()
+            for src, u in geo_sources:
+                if _SOURCE_COOLDOWN_UNTIL.get(src, 0.0) > cur:
+                    cooled.append((src, u))
+                else:
+                    fresh.append((src, u))
+        for src, u in fresh + cooled:
+            parsed = _query_exit_ip_source(opener, src, u, timeout)
+            if parsed and parsed.get("ip"):
+                if parsed.get("country") and (parsed.get("org") or parsed.get("isp")):
+                    _store_cached_geo(proxy_port, parsed, time.monotonic())
+                    return parsed
+                return parsed
+        return None
+
+    with _GEO_CACHE_LOCK:
+        last_ip = _PORT_LAST_IP.get(proxy_port)
+    if last_ip and _get_cached_geo(last_ip, now_mono) is not None:
+        quick = _query_exit_ip_source(opener, ipify_source[0], ipify_source[1], timeout)
+        if quick and quick.get("ip"):
+            cur_ip = quick["ip"]
+            cached = _get_cached_geo(cur_ip, time.monotonic())
+            if cached is not None:
+                with _GEO_CACHE_LOCK:
+                    _PORT_LAST_IP[proxy_port] = cur_ip
+                return cached
+            full = _query_geo_sources()
+            if full and full.get("ip"):
+                return full
+            _store_cached_geo(proxy_port, quick, time.monotonic())
+            return quick
+
+    full = _query_geo_sources()
+    if full and full.get("ip"):
+        return full
+
+    quick = _query_exit_ip_source(opener, ipify_source[0], ipify_source[1], timeout)
+    if quick and quick.get("ip"):
+        cached = _get_cached_geo(quick["ip"], time.monotonic())
+        if cached is not None:
+            with _GEO_CACHE_LOCK:
+                _PORT_LAST_IP[proxy_port] = quick["ip"]
+            return cached
+        _store_cached_geo(proxy_port, quick, time.monotonic())
+        return quick
+
+    return _empty_exit_ip_info()
 
 
 def _matches_rule(name: str, rule: dict) -> bool:

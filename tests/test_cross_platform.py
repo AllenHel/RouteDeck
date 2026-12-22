@@ -389,6 +389,96 @@ class TestMacMenubarAndScripts(unittest.TestCase):
             res_sh = subprocess.run([bash_bin, "-n", str(mac_path)], capture_output=True, text=True)
             self.assertEqual(res_sh.returncode, 0, res_sh.stdout + res_sh.stderr)
 
+    def test_hover_card_rect_never_overlaps_panel_or_screen_edges(self):
+        # 面板靠右 -> 提示卡位于面板正左侧且零重叠
+        r_panel = (1600, 220, 314, 340)
+        hx, hy, hw, hh = cfg_mod.compute_hover_card_rect(
+            r_panel, anchor_y=280, card_w=264, card_h=160, screen_w=1920, screen_h=1080, gap=8
+        )
+        self.assertLessEqual(hx + hw, r_panel[0])
+        self.assertGreaterEqual(hx, 8)
+        self.assertGreaterEqual(hy, 8)
+        self.assertLessEqual(hy + hh, 1080 - 8)
+
+        # 面板靠左 -> 提示卡位于面板正右侧且零重叠
+        l_panel = (10, 220, 314, 340)
+        hx2, hy2, hw2, hh2 = cfg_mod.compute_hover_card_rect(
+            l_panel, anchor_y=1020, card_w=264, card_h=180, screen_w=1920, screen_h=1080, gap=8
+        )
+        self.assertGreaterEqual(hx2, l_panel[0] + l_panel[2])
+        self.assertLessEqual(hx2 + hw2, 1920 - 8)
+        self.assertLessEqual(hy2 + hh2, 1080 - 8)
+
+    def test_mac_close_channel_windows_targets_only_selected_accounts(self):
+        import signal
+        from src.window_manager_mac import close_channel_windows
+
+        accs = [
+            {"id": "jp_chrome", "name": "日区浏览器", "channel": "jp", "port": 7893, "kind": "chrome", "user_data_dir": "/Users/demo/JP"},
+            {"id": "jp_app", "name": "日区软件", "channel": "jp", "port": 7893, "kind": "app", "process_name": "DemoApp"},
+            {"id": "us_chrome", "name": "美区浏览器", "channel": "us", "port": 7894, "kind": "chrome", "user_data_dir": "/Users/demo/US"},
+        ]
+        ps_map = {
+            101: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome --user-data-dir=/Users/demo/JP --proxy-server=http://127.0.0.1:7893",
+            102: "/Applications/DemoApp.app/Contents/MacOS/DemoApp --proxy-server=http://127.0.0.1:7893",
+            103: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome --user-data-dir=/Users/demo/US --proxy-server=http://127.0.0.1:7894",
+        }
+        killed = []
+        res = close_channel_windows(
+            "jp",
+            include_apps=False,
+            accounts=accs,
+            ps_reader=lambda: ps_map,
+            kill_fn=lambda pid, sig: killed.append((pid, sig)),
+        )
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["closed_accounts"], ["jp_chrome"])
+        self.assertEqual(killed, [(101, signal.SIGTERM)])
+
+        killed.clear()
+        res2 = close_channel_windows(
+            "jp",
+            account_ids=["jp_app"],
+            accounts=accs,
+            ps_reader=lambda: ps_map,
+            kill_fn=lambda pid, sig: killed.append((pid, sig)),
+        )
+        self.assertEqual(res2["closed_accounts"], ["jp_app"])
+        self.assertEqual(killed, [(102, signal.SIGTERM)])
+
+    def test_menubar_summary_and_ui_contracts_for_timers_hover_and_guide(self):
+        summary = format_menubar_summary(
+            {
+                "overall": "ok",
+                "channels": {},
+                "accounts": [{"id": "acc_demo_us", "name": "示例大号", "region": "美国", "kind": "chrome", "running": False}],
+                "account_timers": {
+                    "acc_demo_us": [
+                        {"id": "t1", "label": "尝试登录", "short_text": "已到期", "expired": True},
+                    ]
+                },
+                "due_timer_count": 1,
+            }
+        )
+        self.assertIn("⏰", summary["title"])
+        self.assertEqual(summary["due_timer_count"], 1)
+        self.assertIn("已到期", summary["accounts"][0]["text"])
+        self.assertEqual(len(summary["timers"]), 1)
+
+        dock_src = (ROOT / "src" / "floating_dock.py").read_text(encoding="utf-8")
+        self.assertIn("WS_EX_TRANSPARENT", dock_src)
+        self.assertIn("HOVER_DELAY_MS = 350", dock_src)
+        self.assertIn("compute_hover_card_rect", dock_src)
+
+        html_src = (ROOT / "src" / "static" / "index.html").read_text(encoding="utf-8")
+        self.assertIn('id="timer-modal"', html_src)
+        self.assertIn('id="close-ch-modal"', html_src)
+        self.assertIn("认可当前 IP 并恢复", html_src)
+        self.assertIn('id="troubleshooting-guide"', html_src)
+        self.assertIn("熔断与频繁断网处理指南", html_src)
+        self.assertIn("切勿在熔断状态下反复直接点「恢复通道」", html_src)
+        self.assertIn("漂移自动拉闸", html_src)
+
 
 if __name__ == "__main__":
     unittest.main()

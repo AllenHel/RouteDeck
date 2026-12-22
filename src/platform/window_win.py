@@ -775,3 +775,72 @@ if sys.platform == "win32":
             })
 
         return checks
+
+    def close_channel_windows(
+        ch_id: str,
+        include_apps: bool = False,
+        account_ids: Optional[list[str]] = None,
+    ) -> dict:
+        """优雅关闭指定通道下选中的浏览器窗口或托管软件（发 WM_CLOSE，不强杀无关进程）。"""
+        wanted_ids = {str(x) for x in (account_ids or []) if str(x).strip()}
+        targets = []
+        for acc in ACCOUNTS:
+            if acc.get("channel") != ch_id:
+                continue
+            if wanted_ids:
+                if acc.get("id") not in wanted_ids:
+                    continue
+            elif not include_apps and acc.get("kind") != "chrome":
+                continue
+            targets.append(acc)
+
+        if not targets:
+            return {
+                "ok": True,
+                "channel": ch_id,
+                "closed_accounts": [],
+                "closed_windows": 0,
+                "message": "该通道下没有需要关闭的目标窗口",
+            }
+
+        WM_CLOSE = 0x0010
+        mapping, _classified = _match_windows_to_accounts()
+        closed_accounts: list[str] = []
+        closed_names: list[str] = []
+        closed_windows = 0
+
+        for acc in targets:
+            aid = acc["id"]
+            info = mapping.get(aid) or {}
+            hwnds = [int(h) for h in (info.get("all_hwnds") or []) if h]
+            if not hwnds and info.get("hwnd"):
+                hwnds = [int(info["hwnd"])]
+            sent = 0
+            for hwnd in hwnds:
+                try:
+                    if _user32.PostMessageW(wintypes.HWND(hwnd), WM_CLOSE, 0, 0):
+                        sent += 1
+                except Exception:
+                    continue
+            if acc.get("kind") == "app" and sent > 0:
+                try:
+                    clear_managed_app_record(aid)
+                except Exception:
+                    pass
+            if sent > 0:
+                closed_windows += sent
+                closed_accounts.append(aid)
+                closed_names.append(str(acc.get("name") or aid))
+
+        if closed_accounts:
+            msg = f"已发送关闭指令：{'、'.join(closed_names)}（共 {closed_windows} 个窗口）"
+            append_log(f"[{ch_id}] {msg}")
+        else:
+            msg = "所选账号当前没有打开中的可见窗口"
+        return {
+            "ok": True,
+            "channel": ch_id,
+            "closed_accounts": closed_accounts,
+            "closed_windows": closed_windows,
+            "message": msg,
+        }

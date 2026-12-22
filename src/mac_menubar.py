@@ -60,27 +60,50 @@ def format_menubar_summary(status_data: dict) -> dict:
 
     if any_killed:
         overall = "alert"
+    due_timer_count = int(status_data.get("due_timer_count") or 0)
+    timers_map = status_data.get("account_timers") or {}
     title = title_map.get(overall, "⚪ RD")
+    if due_timer_count > 0 and overall != "alert":
+        title = f"{title} ⏰"
 
     accounts_out: list[dict] = []
+    timers_out: list[dict] = []
     for acc in status_data.get("accounts") or []:
         if not isinstance(acc, dict):
             continue
         kind = acc.get("kind", "chrome")
         if kind != "chrome" and not (kind == "app" and acc.get("executable_path")):
             continue
+        aid = acc.get("id")
         running = bool(acc.get("running"))
         flag = acc.get("flag") or "🌐"
-        name = acc.get("name") or acc.get("id")
+        name = acc.get("name") or aid
         region = acc.get("region") or ""
         state_lbl = "切换" if running else "打开"
         if acc.get("app_proxy_state") in ("unsafe_external", "port_mismatch"):
             state_lbl = "需先关闭旧窗"
+        acc_timers = [t for t in (timers_map.get(aid) or []) if isinstance(t, dict)]
+        timer_suffix = ""
+        if acc_timers:
+            first_tm = acc_timers[0]
+            if first_tm.get("expired"):
+                timer_suffix = f" · ⏰{first_tm.get('short_text') or '已到期'}"
+            else:
+                timer_suffix = f" · ⏳{first_tm.get('short_text') or ''}"
+            for tm in acc_timers:
+                timers_out.append({
+                    "account_id": aid,
+                    "account_name": name,
+                    "label": str(tm.get("label") or ""),
+                    "short_text": str(tm.get("short_text") or ""),
+                    "expired": bool(tm.get("expired")),
+                    "text": f"{'⏰' if tm.get('expired') else '⏳'} {name} · {tm.get('label', '')}（{tm.get('short_text', '')}）",
+                })
         accounts_out.append({
-            "id": acc.get("id"),
+            "id": aid,
             "name": name,
             "running": running,
-            "text": f"{flag} {name}（{region}）· {state_lbl}",
+            "text": f"{flag} {name}（{region}）· {state_lbl}{timer_suffix}",
         })
 
     upd = status_data.get("update_info") or {}
@@ -95,6 +118,8 @@ def format_menubar_summary(status_data: dict) -> dict:
         "overall_status": overall,
         "channels": channels_out,
         "accounts": accounts_out,
+        "timers": timers_out,
+        "due_timer_count": due_timer_count,
         "update_info": update_summary,
     }
 

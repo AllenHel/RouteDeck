@@ -44,7 +44,8 @@
         "amazon", "aws", "google cloud", "digitalocean", "vultr", "linode",
         "akamai", "cloudflare", "oracle", "microsoft", "azure", "alibaba",
         "aliyun", "tencent", "ovh", "hetzner", "choopa", "hosting",
-        "datacenter", "sakura", "interserver", "honest", "m247", "zenlayer"
+        "datacenter", "sakura", "interserver", "honest", "m247", "zenlayer",
+        "fiberstate"
       ]
     },
     {

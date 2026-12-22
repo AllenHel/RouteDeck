@@ -15,7 +15,7 @@ import webbrowser
 from PIL import Image, ImageDraw, ImageTk
 
 from .config import PANEL_HOST, PANEL_PORT, RUNTIME_DIR
-from .ui.geometry import compute_dock_rect, compute_drawer_badge_rect
+from .ui.geometry import compute_dock_rect, compute_drawer_badge_rect, compute_hover_card_rect
 
 API_BASE = f"http://{PANEL_HOST}:{PANEL_PORT}"
 _DIRECT_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -43,7 +43,11 @@ SWP_SHOWWINDOW = 0x0040
 GWL_EXSTYLE = -20
 WS_EX_TOOLWINDOW = 0x00000080
 WS_EX_LAYERED = 0x00080000
+WS_EX_TRANSPARENT = 0x00000020
 WS_EX_NOACTIVATE = 0x08000000
+
+HOVER_DELAY_MS = 350
+HOVER_CARD_W = 264
 
 # Windows 11 DWM 圆角与边框属性
 DWMWA_WINDOW_CORNER_PREFERENCE = 33
@@ -453,6 +457,10 @@ class FloatingDock:
         self._ch_widgets: dict[str, dict] = {}
         self._acc_buttons: dict[str, RoundButton] = {}
         self._expanded_h = 310
+        self._hover_win: tk.Toplevel | None = None
+        self._hover_styled_hwnd: int = 0
+        self._hover_job = None
+        self._hover_acc_id: str | None = None
 
         self.screen_w = self.root.winfo_screenwidth()
         self.screen_h = self.root.winfo_screenheight()
@@ -667,13 +675,20 @@ class FloatingDock:
             cid for cid, c in channels.items()
             if c.get("managed") or cid in bound_unmanaged
         ]
+        timers_map = data.get("account_timers") or {}
+        ch_timer_counts = []
+        for cid in visible_cids:
+            cnt = sum(len(timers_map.get(a["id"]) or []) for a in accounts if a.get("channel") == cid)
+            ch_timer_counts.append((cid, min(cnt, 3)))
         sig = (
             tuple((cid, channels[cid].get("label"), channels[cid].get("port")) for cid in visible_cids),
             tuple((a["id"], a.get("name"), a.get("channel")) for a in accounts),
+            tuple(ch_timer_counts),
         )
         if sig == self._layout_signature:
             return
         self._layout_signature = sig
+        self._hide_hover_card()
 
         for child in self.cards_container.winfo_children():
             child.destroy()
@@ -681,6 +696,7 @@ class FloatingDock:
         self._acc_buttons.clear()
 
         total_btn_rows = 0
+        total_timer_lines = 0
         for cid in visible_cids:
             ch = channels[cid]
             card_canvas, card = _make_round_card(
@@ -739,13 +755,39 @@ class FloatingDock:
                             height=24,
                         )
                         btn.grid(row=0, column=i, sticky="ew", padx=(0, 4 if i == 0 and len(chunk) > 1 else 0))
+                        btn.bind("<Enter>", lambda _e, x=aid, w=btn: self._schedule_hover_card(x, w), add="+")
+                        btn.bind("<Leave>", lambda _e: self._hide_hover_card(), add="+")
+                        btn.bind("<ButtonPress-1>", lambda _e: self._hide_hover_card(), add="+")
                         self._acc_buttons[aid] = btn
             else:
                 total_btn_rows += 1
 
-            self._ch_widgets[cid] = {"dot": dot, "ip": ip_lbl, "delay": delay_lbl, "managed": bool(ch.get("managed"))}
+            ch_timer_cnt = sum(len(timers_map.get(a["id"]) or []) for a in ch_accs)
+            timer_lbl = None
+            if ch_timer_cnt > 0:
+                show_lines = min(ch_timer_cnt, 3)
+                total_timer_lines += show_lines
+                timer_lbl = tk.Label(
+                    card,
+                    text="",
+                    bg=COLORS["card"],
+                    fg="#7dd3fc",
+                    font=("Microsoft YaHei UI", 7),
+                    anchor="w",
+                    justify="left",
+                    wraplength=272,
+                )
+                timer_lbl.pack(fill="x", pady=(4, 0))
 
-        calc_h = 188 + len(visible_cids) * 60 + total_btn_rows * 30 + (30 if self._has_update else 0)
+            self._ch_widgets[cid] = {
+                "dot": dot,
+                "ip": ip_lbl,
+                "delay": delay_lbl,
+                "timer": timer_lbl,
+                "managed": bool(ch.get("managed")),
+            }
+
+        calc_h = 188 + len(visible_cids) * 60 + total_btn_rows * 30 + total_timer_lines * 16 + (30 if self._has_update else 0)
         self._expanded_h = min(max(265, calc_h), int(self.screen_h * 0.84))
         if self.expanded:
             self._apply_geometry(expanded=True)
@@ -825,6 +867,7 @@ class FloatingDock:
         self._bind_strip_recursive(self.strip_frame)
 
     def _on_strip_press(self, event) -> None:
+        self._hide_hover_card()
         self._drag_start_x = event.x_root
         self._drag_start_y = event.y_root
         self._drag_orig_x = self.anchor_x
@@ -851,6 +894,7 @@ class FloatingDock:
         self._dragging = False
 
     def _on_panel_press(self, event) -> None:
+        self._hide_hover_card()
         self._drag_start_x = event.x_root
         self._drag_start_y = event.y_root
         self._drag_orig_x = self.root.winfo_x()
@@ -916,6 +960,7 @@ class FloatingDock:
         self.root.after(20, self._focus_panel_safely)
 
     def _collapse(self) -> None:
+        self._hide_hover_card()
         if self.expanded:
             self._apply_geometry(expanded=False)
 
@@ -939,6 +984,7 @@ class FloatingDock:
             self._popup_menu = None
 
     def _show_menu(self, event) -> None:
+        self._hide_hover_card()
         self._close_popup_menu()
         self._menu_open = True
 
@@ -1580,11 +1626,154 @@ class FloatingDock:
 
         threading.Thread(target=_poll, daemon=True).start()
 
+    def _schedule_hover_card(self, acc_id: str, widget: tk.Misc) -> None:
+        self._cancel_hover_job()
+        if not self.expanded or self._panel_dragging or self._menu_open:
+            return
+        try:
+            self._hover_job = self.root.after(
+                HOVER_DELAY_MS, lambda aid=acc_id, w=widget: self._show_hover_card(aid, w)
+            )
+        except Exception:
+            self._hover_job = None
+
+    def _cancel_hover_job(self) -> None:
+        job = getattr(self, "_hover_job", None)
+        if job is not None:
+            try:
+                self.root.after_cancel(job)
+            except Exception:
+                pass
+            self._hover_job = None
+
+    def _hide_hover_card(self) -> None:
+        self._cancel_hover_job()
+        self._hover_acc_id = None
+        win = getattr(self, "_hover_win", None)
+        if win is not None:
+            try:
+                if win.winfo_exists():
+                    win.withdraw()
+            except Exception:
+                pass
+
+    def _apply_hover_passthrough_style(self, win: tk.Toplevel) -> int:
+        win.update_idletasks()
+        hwnd, has_parent = _get_toplevel_hwnd(win)
+        if has_parent and hwnd != self._hover_styled_hwnd:
+            ex = ctypes.windll.user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+            new_ex = ex | WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT
+            ctypes.windll.user32.SetWindowLongW(hwnd, GWL_EXSTYLE, new_ex)
+            self._hover_styled_hwnd = hwnd
+        return hwnd
+
+    def _show_hover_card(self, acc_id: str, widget: tk.Misc) -> None:
+        self._hover_job = None
+        if not self.expanded or self._panel_dragging or self._menu_open or not self.latest_data:
+            return
+        try:
+            if not widget.winfo_exists():
+                return
+        except Exception:
+            return
+
+        d = self.latest_data
+        acc = next((a for a in (d.get("accounts") or []) if a.get("id") == acc_id), None)
+        if not acc:
+            return
+        ch = (d.get("channels") or {}).get(acc.get("channel")) or {}
+        note = str((d.get("account_notes") or {}).get(acc_id) or "").strip()
+        timers = [t for t in ((d.get("account_timers") or {}).get(acc_id) or []) if isinstance(t, dict)]
+
+        if self._hover_win is None or not self._hover_win.winfo_exists():
+            win = tk.Toplevel(self.root)
+            win.overrideredirect(True)
+            win.attributes("-topmost", True)
+            win.attributes("-alpha", 0.96)
+            win.configure(bg=COLORS["card"])
+            try:
+                win.wm_attributes("-toolwindow", True)
+            except Exception:
+                pass
+            self._hover_win = win
+            self._hover_styled_hwnd = 0
+            self._hover_body = tk.Frame(win, bg=COLORS["card"], padx=11, pady=9)
+            self._hover_body.pack(fill="both", expand=True)
+
+        for child in self._hover_body.winfo_children():
+            child.destroy()
+
+        title_txt = f"{acc.get('flag', '🌐')} {acc.get('name', acc_id)}"
+        badge_txt = str(acc.get("badge") or "")
+        st_txt = "● 窗口已打开" if acc.get("running") else "○ 当前未打开"
+        st_col = COLORS["ok"] if acc.get("running") else COLORS["muted"]
+        tk.Label(
+            self._hover_body, text=title_txt, bg=COLORS["card"], fg=COLORS["text"],
+            font=("Microsoft YaHei UI", 9, "bold"), anchor="w",
+        ).pack(fill="x")
+        if badge_txt or acc.get("subtitle"):
+            tk.Label(
+                self._hover_body, text=" · ".join(x for x in (badge_txt, str(acc.get("subtitle") or "")) if x),
+                bg=COLORS["card"], fg="#7dd3fc", font=("Microsoft YaHei UI", 8), anchor="w", wraplength=HOVER_CARD_W - 24,
+            ).pack(fill="x", pady=(1, 4))
+        tk.Label(
+            self._hover_body, text=st_txt, bg=COLORS["card"], fg=st_col, font=("Microsoft YaHei UI", 8), anchor="w",
+        ).pack(fill="x")
+        ip_show = ch.get("actual_ip") or ch.get("locked_ip") or "未知"
+        tk.Label(
+            self._hover_body,
+            text=f"通道：{ch.get('label', acc.get('region', ''))} ({acc.get('port', '')})\n出口：{ip_show}",
+            bg=COLORS["card"], fg=COLORS["muted"], font=("Consolas", 8), anchor="w", justify="left",
+        ).pack(fill="x", pady=(2, 0))
+        if note:
+            tk.Label(
+                self._hover_body, text=f"备注：{note}", bg=COLORS["card"], fg="#fde68a",
+                font=("Microsoft YaHei UI", 8), anchor="w", justify="left", wraplength=HOVER_CARD_W - 24,
+            ).pack(fill="x", pady=(4, 0))
+        if timers:
+            tk.Frame(self._hover_body, bg=COLORS["card_border"], height=1).pack(fill="x", pady=5)
+            for tm in timers[:4]:
+                exp = bool(tm.get("expired"))
+                fg_c = "#fca5a5" if exp else "#7dd3fc"
+                icon = "⏰" if exp else "⏳"
+                tk.Label(
+                    self._hover_body,
+                    text=f"{icon} {tm.get('label', '')}\n   {tm.get('full_text', tm.get('short_text', ''))}（{str(tm.get('target_at') or '')[:16]}）",
+                    bg=COLORS["card"], fg=fg_c, font=("Microsoft YaHei UI", 8),
+                    anchor="w", justify="left", wraplength=HOVER_CARD_W - 24,
+                ).pack(fill="x", pady=(1, 2))
+
+        self._hover_win.update_idletasks()
+        card_h = max(84, self._hover_win.winfo_reqheight())
+        panel_rect = (self.root.winfo_x(), self.root.winfo_y(), self.root.winfo_width(), self.root.winfo_height())
+        anchor_y = widget.winfo_rooty() - 6
+        self.screen_w = self.root.winfo_screenwidth()
+        self.screen_h = self.root.winfo_screenheight()
+        hx, hy, hw, hh = compute_hover_card_rect(
+            panel_rect, anchor_y, HOVER_CARD_W, card_h, self.screen_w, self.screen_h, gap=8
+        )
+        self._hover_win.geometry(f"{hw}x{hh}+{hx}+{hy}")
+        self._hover_win.deiconify()
+        self._hover_acc_id = acc_id
+        try:
+            hwnd = self._apply_hover_passthrough_style(self._hover_win)
+            ctypes.windll.user32.SetWindowPos(
+                hwnd, HWND_TOPMOST, int(hx), int(hy), int(hw), int(hh), SWP_NOACTIVATE | SWP_SHOWWINDOW
+            )
+            _apply_dwm_round_style(self._hover_win, corner_pref=DWMWCP_ROUND, border_color=COLORS["card_border"])
+        except Exception:
+            pass
+
     def _blink_tick(self) -> None:
         self.blink_on = not self.blink_on
-        overall = (self.latest_data or {}).get("overall", "warning")
+        d = self.latest_data or {}
+        overall = d.get("overall", "warning")
+        due_cnt = int(d.get("due_timer_count") or 0)
         if overall == "alert":
             color = COLORS["alert"] if self.blink_on else COLORS["alert_dim"]
+            self._paint_strip(color)
+        elif due_cnt > 0:
+            color = COLORS["warning"] if self.blink_on else "#92400e"
             self._paint_strip(color)
         self.root.after(650, self._blink_tick)
 
@@ -1629,12 +1818,17 @@ class FloatingDock:
         self._rebuild_dynamic_cards(d)
 
         overall = d.get("overall", "warning")
+        due_timer_count = int(d.get("due_timer_count") or 0)
+        timers_map = d.get("account_timers") or {}
         ov_color = self._status_color(overall)
-        if overall != "alert":
+        if overall != "alert" and due_timer_count == 0:
             self._paint_strip(ov_color)
+        elif overall != "alert" and due_timer_count > 0:
+            self._paint_strip(COLORS["warning"])
         self.hdr_dot.configure(fg=ov_color)
 
         channels = d.get("channels") or {}
+        accs_list = d.get("accounts") or []
         for cid, widgets in self._ch_widgets.items():
             ch = channels.get(cid) or {}
             if not widgets.get("managed", True):
@@ -1642,24 +1836,47 @@ class FloatingDock:
                 widgets["dot"].configure(fg=COLORS["ok"] if listening else COLORS["warning"])
                 widgets["ip"].configure(text="本机端口在线" if listening else "端口未检测到")
                 widgets["delay"].configure(text="--")
-                continue
-            widgets["dot"].configure(fg=self._status_color(ch.get("status", "unknown")))
-            ip = ch.get("actual_ip") or ch.get("locked_ip") or "未知"
-            tag = "🔒家宽" if ch.get("lock_mode") == "jp_residential" else "🔒"
-            lock = "🛑熔断" if ch.get("killed") else (tag if ch.get("ip_matched") else "⚠️")
-            widgets["ip"].configure(text=f"出口 {ip} {lock}")
-            delay_val = ch.get("delay_ms")
-            widgets["delay"].configure(
-                text=f"{delay_val}ms" if isinstance(delay_val, int) and delay_val > 0 else "--"
-            )
+            else:
+                widgets["dot"].configure(fg=self._status_color(ch.get("status", "unknown")))
+                ip = ch.get("actual_ip") or ch.get("locked_ip") or "未知"
+                tag = "🔒家宽" if ch.get("lock_mode") == "jp_residential" else "🔒"
+                lock = "🛑熔断" if ch.get("killed") else (tag if ch.get("ip_matched") else "⚠️")
+                widgets["ip"].configure(text=f"出口 {ip} {lock}")
+                delay_val = ch.get("delay_ms")
+                widgets["delay"].configure(
+                    text=f"{delay_val}ms" if isinstance(delay_val, int) and delay_val > 0 else "--"
+                )
+            t_lbl = widgets.get("timer")
+            if t_lbl is not None:
+                lines = []
+                any_due = False
+                for a in accs_list:
+                    if a.get("channel") != cid:
+                        continue
+                    short_n = str(a.get("name") or a["id"]).split(" ")[0]
+                    for tm in (timers_map.get(a["id"]) or []):
+                        if not isinstance(tm, dict):
+                            continue
+                        exp = bool(tm.get("expired"))
+                        if exp:
+                            any_due = True
+                        lines.append(f"{'⏰' if exp else '⏳'} {short_n} {tm.get('label', '')} · {tm.get('short_text', '')}")
+                t_lbl.configure(
+                    text="\n".join(lines[:3]),
+                    fg="#fca5a5" if any_due else "#7dd3fc",
+                )
 
-        accs = {a["id"]: a for a in (d.get("accounts") or [])}
+        accs = {a["id"]: a for a in accs_list}
         for aid, btn in self._acc_buttons.items():
             a = accs.get(aid, {})
             short_name = a.get("name", aid).split(" ")[0]
+            acc_tms = [t for t in (timers_map.get(aid) or []) if isinstance(t, dict)]
+            has_due = any(t.get("expired") for t in acc_tms)
+            t_mark = " ⏰" if has_due else (" ⏳" if acc_tms else "")
+            fg_col = "#fca5a5" if has_due else ("#86efac" if a.get("running") else ("#bae6fd" if acc_tms else COLORS["text"]))
             btn.configure(
-                text=f"● {short_name}" if a.get("running") else f"○ {short_name}",
-                fg="#86efac" if a.get("running") else COLORS["text"],
+                text=(f"● {short_name}{t_mark}" if a.get("running") else f"○ {short_name}{t_mark}"),
+                fg=fg_col,
             )
 
         unmanaged = [c for c in channels.values() if not c.get("managed")]
@@ -1674,10 +1891,13 @@ class FloatingDock:
             self.footer_lbl.configure(text=self.toast_msg, fg="#7dd3fc")
         elif alerts:
             self.footer_lbl.configure(text="⚠️ " + alerts[0].get("message", ""), fg="#fca5a5")
+        elif due_timer_count > 0:
+            self.footer_lbl.configure(text=f"⏰ 有 {due_timer_count} 条账号倒计时已到期，请及时处理", fg="#fde68a")
         else:
             self.footer_lbl.configure(text=f"{unmanaged_txt} · 出口严锁正常", fg=COLORS["muted"])
 
     def quit_app(self) -> None:
+        self._hide_hover_card()
         self._stop_event.set()
         self.root.destroy()
 

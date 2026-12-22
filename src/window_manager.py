@@ -8,6 +8,7 @@ if sys.platform == "win32":
         ACCOUNTS,
         _match_windows_to_accounts,
         _sanitize_title,
+        close_channel_windows,
         get_accounts_status,
         get_foreground_account,
         launch_or_focus,
@@ -24,6 +25,7 @@ elif sys.platform == "darwin":
         _match_windows_to_accounts,
         _parse_ps_output,
         _sanitize_title,
+        close_channel_windows,
         get_accounts_status,
         get_foreground_account,
         launch_or_focus,
@@ -32,6 +34,13 @@ elif sys.platform == "darwin":
         sync_taskbar_groups,
     )
 else:
+    def close_channel_windows(
+        ch_id: str,
+        include_apps: bool = False,
+        account_ids: list[str] | None = None,
+    ) -> dict:
+        return {"ok": False, "error": "当前操作系统暂不支持自动关闭窗口"}
+
     def get_accounts_status() -> list[dict]:
         return []
 

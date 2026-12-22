@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """方案 A 养号安全守卫核心逻辑（严锁出口 IP、仅同出口线路互备、绝不偷换新 IP）。"""
 
-from datetime import datetime
+from datetime import datetime, timedelta
 import json
 import os
 from pathlib import Path
@@ -9,6 +9,7 @@ import re
 import threading
 import time
 from typing import Callable, Optional
+import uuid
 
 from . import clash_client
 from .config import (
@@ -32,25 +33,140 @@ def normalize_node_family(node_name: str) -> str:
     return s.strip()
 
 
-def is_trusted_residential(ip_info: dict, ch_cfg: dict) -> tuple[bool, str]:
-    """校验出口 IP 是否满足可信真家宽锁区条件（国家匹配 + 非机房黑名单 + 家宽运营商白名单）。"""
+# 日本主流真实家宽 / 宽带接入商 ASN 白名单（绝不包含注册局或机房云商）
+DEFAULT_JP_RESIDENTIAL_ASNS: frozenset[str] = frozenset({
+    "AS2518",   # BIGLOBE Inc.
+    "AS4713",   # NTT / OCN
+    "AS2527",   # Sony Network Communications (NURO / So-net)
+    "AS17676",  # SoftBank Corp. / Yahoo BB
+    "AS2516",   # KDDI / au one
+    "AS4685",   # Asahi Net
+    "AS2497",   # IIJ
+    "AS9617",   # J:COM
+    "AS2519",   # ARTERIA Networks
+    "AS17511",  # OPTAGE / eo
+    "AS17688",  # NIFTY
+    "AS55391",  # INTERNET MULTIFEED / transix
+    "AS18126",  # Chubu Telecommunications / Commufa
+    "AS10013",  # NTT Plala
+    "AS17513",  # QTNet
+    "AS4725",   # SoftBank / ODN
+})
+
+_MAX_TRUSTED_OVERRIDE_IPS = 10
+
+
+def _extract_asn_from_ip_info(ip_info: dict) -> str:
+    raw_asn = str((ip_info or {}).get("asn") or "").strip().upper()
+    if re.fullmatch(r"AS\d+", raw_asn):
+        return raw_asn
+    combined = " ".join(
+        str((ip_info or {}).get(k) or "").strip()
+        for k in ("org", "isp")
+    )
+    m = re.search(r"\bAS(\d+)\b", combined, flags=re.IGNORECASE)
+    return f"AS{m.group(1)}" if m else ""
+
+
+def _check_residential_policy(ip_info: dict, ch_cfg: dict) -> tuple[bool, str, str]:
+    """返回 (是否通过, 原因, 拦截类别：''|'country'|'missing_org'|'blacklist'|'not_whitelisted')。"""
     country = (ip_info.get("country") or "").strip().upper()
     org = (ip_info.get("org") or "").strip()
+    isp = (ip_info.get("isp") or "").strip()
+    domain = (ip_info.get("domain") or "").strip()
     trusted_country = (ch_cfg.get("trusted_country") or "").strip().upper()
+    display_org = org or isp
 
     if trusted_country and country != trusted_country:
-        return False, f"归属国家异常（当前为 {country or '未知'}，非 {trusted_country}）"
-    if not org:
-        return False, "缺少运营商信息，保守按异常处理"
+        return False, f"归属国家异常（当前为 {country or '未知'}，非 {trusted_country}）", "country"
 
-    org_low = org.lower()
+    combined_low = " ".join(p for p in (org, isp, domain) if p).lower()
+    if not combined_low:
+        return False, "缺少运营商信息，保守按异常处理", "missing_org"
+
+    # 机房 / 云商黑名单最高优先级一票否决（同时检查 org、isp、domain）
     for blk in ch_cfg.get("blocked_isp_keywords") or ():
-        if blk in org_low:
-            return False, f"命中非家宽机房/云商黑名单（{org}）"
+        if blk and blk.lower() in combined_low:
+            return False, f"命中非家宽机房/云商黑名单（{display_org}）", "blacklist"
+
     for ok_kw in ch_cfg.get("trusted_isp_keywords") or ():
-        if ok_kw in org_low:
-            return True, f"真家宽白名单验证通过（{org}）"
-    return False, f"运营商不在真家宽白名单内（{org}）"
+        if ok_kw and ok_kw.lower() in combined_low:
+            return True, f"真家宽白名单验证通过（{display_org}）", ""
+
+    asn = _extract_asn_from_ip_info(ip_info)
+    allowed_asns: set[str] = {
+        str(x).strip().upper()
+        for x in (ch_cfg.get("trusted_asns") or ())
+        if str(x).strip()
+    }
+    if trusted_country == "JP":
+        allowed_asns.update(DEFAULT_JP_RESIDENTIAL_ASNS)
+    if asn and asn in allowed_asns:
+        return True, f"真家宽 ASN 白名单验证通过（{asn} / {display_org}）", ""
+
+    return False, f"运营商不在真家宽白名单内（{display_org}）", "not_whitelisted"
+
+
+def is_trusted_residential(ip_info: dict, ch_cfg: dict) -> tuple[bool, str]:
+    """校验出口 IP 是否满足可信真家宽锁区条件（国家匹配 + 黑名单否决 + 关键词/ASN 白名单）。"""
+    ok, reason, _kind = _check_residential_policy(ip_info, ch_cfg)
+    return ok, reason
+
+
+def _parse_timer_target(raw: str) -> Optional[datetime]:
+    """解析倒计时目标时间字符串（兼容 YYYY-MM-DD HH:MM[:SS] 与 ISO T 分隔）。"""
+    s = str(raw or "").strip()
+    if not s:
+        return None
+    s = s.replace("T", " ").rstrip("Z")
+    if "." in s:
+        s = s.split(".", 1)[0]
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"):
+        try:
+            return datetime.strptime(s, fmt)
+        except ValueError:
+            continue
+    return None
+
+
+def format_timer_remaining(target_at: str, now: Optional[datetime] = None) -> dict:
+    """计算倒计时剩余时间与人类可读文案。"""
+    target_dt = _parse_timer_target(target_at)
+    if target_dt is None:
+        return {
+            "expired": False,
+            "remaining_sec": 0,
+            "short_text": "时间无效",
+            "full_text": "目标时间无效",
+        }
+    ref_now = now or datetime.now()
+    sec = int((target_dt - ref_now).total_seconds())
+    if sec <= 0:
+        return {
+            "expired": True,
+            "remaining_sec": 0,
+            "short_text": "已到期",
+            "full_text": "已到期，请及时处理",
+        }
+    days, rem = divmod(sec, 86400)
+    hours, rem = divmod(rem, 3600)
+    minutes = rem // 60
+    if days > 0:
+        short_txt = f"剩{days}天{hours}时"
+        full_txt = f"剩余 {days}天 {hours:02d}小时 {minutes:02d}分"
+    elif hours > 0:
+        short_txt = f"剩{hours}时{minutes}分"
+        full_txt = f"剩余 {hours}小时 {minutes:02d}分"
+    else:
+        show_m = max(1, minutes)
+        short_txt = f"剩{show_m}分"
+        full_txt = f"剩余不足 {show_m} 分钟" if minutes == 0 else f"剩余 {minutes} 分钟"
+    return {
+        "expired": False,
+        "remaining_sec": sec,
+        "short_text": short_txt,
+        "full_text": full_txt,
+    }
 
 
 def get_same_family_candidates(current_node: str, all_nodes: list[str]) -> list[str]:
@@ -139,6 +255,40 @@ class GuardEngine:
     def _chrome_account_ids(self) -> list[str]:
         return [a["id"] for a in self.accounts if a.get("kind") == "chrome"]
 
+    def _all_account_ids(self) -> list[str]:
+        return [a["id"] for a in self.accounts if a.get("id")]
+
+    def _remember_trusted_override_ip(self, ch_state: dict, ip: str) -> None:
+        if not ip:
+            return
+        cur_list = [str(x) for x in (ch_state.get("trusted_override_ips") or []) if str(x).strip()]
+        if ip in cur_list:
+            cur_list.remove(ip)
+        cur_list.insert(0, ip)
+        ch_state["trusted_override_ips"] = cur_list[:_MAX_TRUSTED_OVERRIDE_IPS]
+
+    def _has_verified_residential_history(self, ch_id: str, ip: str) -> Optional[dict]:
+        """在历史台账中检索该 IP 是否曾被验证为合法真家宽，避免归属地源抖动误杀。"""
+        if not ip:
+            return None
+        bad_marks = ("拦截", "漂移", "异常")
+        with self._lock:
+            for item in self._persistent.get("ip_history") or []:
+                if item.get("channel") != ch_id or item.get("ip") != ip:
+                    continue
+                reason = str(item.get("reason") or "")
+                org = str(item.get("org") or "").strip()
+                if any(m in reason for m in bad_marks):
+                    continue
+                if not org or org == "未知运营商":
+                    continue
+                loc = str(item.get("location") or "")
+                parts = [p.strip() for p in loc.split(",") if p.strip()]
+                city = parts[0] if len(parts) >= 2 else ""
+                country = parts[-1] if parts else ""
+                return {"ip": ip, "city": city, "region": "", "country": country, "org": org}
+        return None
+
     def _channel_accounts_label(self, ch_id: str) -> str:
         names = [a["name"] for a in self.accounts if a.get("channel") == ch_id]
         if names:
@@ -209,6 +359,10 @@ class GuardEngine:
                     for aid in chrome_ids:
                         notes.setdefault(aid, "")
                     data["account_notes"] = notes
+                    timers = data.get("account_timers")
+                    if not isinstance(timers, dict):
+                        timers = {}
+                    data["account_timers"] = timers
                     return data
             except Exception:
                 pass
@@ -225,6 +379,7 @@ class GuardEngine:
             "channels": channels_state,
             "ip_history": [],
             "account_notes": {aid: "" for aid in chrome_ids},
+            "account_timers": {},
         }
 
     def _save_state(self) -> None:
@@ -432,18 +587,44 @@ class GuardEngine:
             prev_fails = self._fail_counts.get(ch_id, 0)
             self._fail_counts[ch_id] = 0
             if lock_mode == "jp_residential":
-                if actual_ip == locked_ip and not ip_info.get("country"):
-                    trusted, reason = True, "保持原已验证真家宽 IP"
+                missing_geo = not ip_info.get("country") and not ip_info.get("org")
+                geo_unknown_warn = False
+                if missing_geo:
+                    cached_geo = ch_state.get("last_ip_info") or {}
+                    hist_geo = self._has_verified_residential_history(ch_id, actual_ip)
+                    if actual_ip == locked_ip:
+                        trusted, reason = True, "保持原已验证真家宽 IP"
+                        if cached_geo.get("ip") == actual_ip and (cached_geo.get("country") or cached_geo.get("org")):
+                            ip_info = dict(cached_geo)
+                    elif hist_geo is not None:
+                        trusted, reason = True, f"命中历史已验证真家宽 IP（{hist_geo.get('org', '')}）"
+                        ip_info = hist_geo
+                    else:
+                        trusted = False
+                        geo_unknown_warn = True
+                        reason = "归属地暂未查询到"
                 else:
-                    trusted, reason = is_trusted_residential(ip_info, ch)
-                if trusted:
+                    trusted, reason, block_kind = _check_residential_policy(ip_info, ch)
+                    # 仅针对「运营商名称不在白名单」支持人工核实放行；国家不符与机房黑名单绝不放行
+                    if not trusted and block_kind == "not_whitelisted":
+                        override_ips = ch_state.get("trusted_override_ips") or []
+                        if actual_ip in override_ips:
+                            trusted, reason = True, "已按人工核实记录放行"
+
+                if geo_unknown_warn:
+                    ip_matched = None
+                    status = "warning"
+                    message = f"{label}出口 {actual_ip} 归属地暂未查询到，观察中（未触发熔断）"
+                    self._add_event("warning", ch_id, message)
+                elif trusted:
                     ip_matched = True
                     old_ip = locked_ip
                     if actual_ip != old_ip:
                         locked_ip = actual_ip
                         with self._lock:
                             ch_state["locked_ip"] = actual_ip
-                            ch_state["last_ip_info"] = ip_info
+                            if ip_info.get("country") or ip_info.get("org"):
+                                ch_state["last_ip_info"] = ip_info
                             self._save_state()
                         self._add_event(
                             "info",
@@ -453,7 +634,8 @@ class GuardEngine:
                         self._record_ip_history(ch_id, actual_ip, ip_info, current_node, "动态真家宽正常轮换")
                     else:
                         with self._lock:
-                            ch_state["last_ip_info"] = ip_info
+                            if ip_info.get("country") or ip_info.get("org"):
+                                ch_state["last_ip_info"] = ip_info
                             self._save_state()
                         self._record_ip_history(ch_id, actual_ip, ip_info, current_node, "当前锁定生效")
                         if prev_fails > 0:
@@ -710,8 +892,14 @@ class GuardEngine:
             return {"ok": False, "error": f"{ch['label']}当前无法获取出口 IP，无法锁定"}
         with self._lock:
             ch_state = self._persistent.setdefault("channels", {}).setdefault(ch_id, {})
+            lock_mode = ch_state.get("lock_mode") or ch.get("default_lock_mode", "strict_ip")
             ch_state["locked_ip"] = cur_ip
-            ch_state["last_ip_info"] = ip_info
+            if ip_info.get("country") or ip_info.get("org"):
+                ch_state["last_ip_info"] = ip_info
+            if lock_mode == "jp_residential" and (ip_info.get("country") or ip_info.get("org")):
+                ok, _why, block_kind = _check_residential_policy(ip_info, ch)
+                if not ok and block_kind == "not_whitelisted":
+                    self._remember_trusted_override_ip(ch_state, cur_ip)
             self._save_state()
             self._fail_counts[ch_id] = 0
         self._add_event("info", ch_id, f"已人工锁定新基准出口 IP：{cur_ip}")
@@ -767,19 +955,51 @@ class GuardEngine:
         snap = self.check_channel(ch_id)
         return {"ok": True, "killed": True, "snapshot": snap}
 
-    def resume_channel(self, ch_id: str) -> dict:
-        """解除通道熔断锁定并重新拉起代理内核。"""
+    def resume_channel(self, ch_id: str, accept_current_ip: bool = False) -> dict:
+        """解除通道熔断锁定并重新拉起代理内核；可选认可当前新 IP 并更新锁定基准。"""
         if ch_id not in self.channels or not self.channels[ch_id].get("managed"):
             return {"ok": False, "error": "未知或不可控通道"}
+        ch = self.channels[ch_id]
         with self._lock:
             ch_state = self._persistent.setdefault("channels", {}).setdefault(ch_id, {})
             ch_state["killed"] = False
             last_node = ch_state.get("last_node")
+            lock_mode = ch_state.get("lock_mode") or ch.get("default_lock_mode", "strict_ip")
             self._fail_counts[ch_id] = 0
             self._save_state()
         ok = self._respawn(ch_id, last_node)
-        label = self.channels[ch_id]["label"]
-        self._add_event("info", ch_id, f"已解除 {label} 熔断锁定并尝试恢复运行")
+        label = ch["label"]
+        if accept_current_ip:
+            self._sleep(1.0)
+            cur_info = self._get_exit_ip(ch["port"]) or {}
+            cur_ip = cur_info.get("ip")
+            if cur_ip:
+                allow_accept = True
+                used_override = False
+                if lock_mode == "jp_residential" and (cur_info.get("country") or cur_info.get("org")):
+                    allow_accept, _why, block_kind = _check_residential_policy(cur_info, ch)
+                    # 仅对“名称未命中白名单”允许人工核实放行；国家不符/机房黑名单坚决拦截
+                    if not allow_accept and block_kind == "not_whitelisted":
+                        allow_accept = True
+                        used_override = True
+                if allow_accept:
+                    with self._lock:
+                        ch_state = self._persistent.setdefault("channels", {}).setdefault(ch_id, {})
+                        ch_state["locked_ip"] = cur_ip
+                        if cur_info.get("country") or cur_info.get("org"):
+                            ch_state["last_ip_info"] = cur_info
+                        if used_override:
+                            self._remember_trusted_override_ip(ch_state, cur_ip)
+                        self._save_state()
+                    reason_tag = "解除熔断并人工核实采用当前 IP" if used_override else "解除熔断并采用当前 IP"
+                    self._record_ip_history(ch_id, cur_ip, cur_info, last_node or "", reason_tag)
+                    self._add_event("info", ch_id, f"已解除 {label} 熔断锁定并采用当前出口 IP：{cur_ip}")
+                else:
+                    self._add_event("warning", ch_id, f"{label}当前出口 {cur_ip} 命中安全拦截（国家不符或机房黑名单），未覆盖锁定基准")
+            else:
+                self._add_event("info", ch_id, f"已解除 {label} 熔断锁定并尝试恢复运行（暂未探测到当前 IP）")
+        else:
+            self._add_event("info", ch_id, f"已解除 {label} 熔断锁定并尝试恢复运行")
         snap = self.check_channel(ch_id)
         if not ok and not snap.get("listening"):
             return {"ok": False, "error": f"{label}恢复拉起失败，请检查节点配置", "snapshot": snap}
@@ -796,6 +1016,138 @@ class GuardEngine:
             self._save_state()
         return {"ok": True, "account_notes": dict(notes)}
 
+    def _build_timers_snapshot(self, now: Optional[datetime] = None) -> tuple[dict[str, list[dict]], int]:
+        ref_now = now or datetime.now()
+        out: dict[str, list[dict]] = {}
+        due_total = 0
+        with self._lock:
+            raw_map = self._persistent.get("account_timers") or {}
+            items_copy = {str(k): [dict(t) for t in (v or []) if isinstance(t, dict)] for k, v in raw_map.items()}
+        for aid, items in items_copy.items():
+            enriched: list[dict] = []
+            for t in items:
+                target_at = str(t.get("target_at") or "").strip()
+                rem = format_timer_remaining(target_at, now=ref_now)
+                if rem["expired"]:
+                    due_total += 1
+                enriched.append({
+                    "id": str(t.get("id") or ""),
+                    "label": str(t.get("label") or ""),
+                    "target_at": target_at,
+                    "created_at": str(t.get("created_at") or ""),
+                    **rem,
+                })
+            enriched.sort(key=lambda x: x["target_at"])
+            if enriched:
+                out[aid] = enriched
+        return out, due_total
+
+    def _resolve_target_at(
+        self,
+        target_at: str = "",
+        offset_days: float | None = None,
+        offset_hours: float | None = None,
+    ) -> Optional[str]:
+        if target_at and str(target_at).strip():
+            dt = _parse_timer_target(target_at)
+            return dt.strftime("%Y-%m-%d %H:%M:%S") if dt else None
+        delta_sec = 0.0
+        has_offset = False
+        if offset_days is not None and str(offset_days).strip() != "":
+            delta_sec += float(offset_days) * 86400.0
+            has_offset = True
+        if offset_hours is not None and str(offset_hours).strip() != "":
+            delta_sec += float(offset_hours) * 3600.0
+            has_offset = True
+        if has_offset and delta_sec > 0:
+            return (datetime.now() + timedelta(seconds=delta_sec)).strftime("%Y-%m-%d %H:%M:%S")
+        return None
+
+    def add_account_timer(
+        self,
+        acc_id: str,
+        label: str,
+        target_at: str = "",
+        offset_days: float | None = None,
+        offset_hours: float | None = None,
+    ) -> dict:
+        """为指定账号/页面添加一条持久化倒计时提醒。"""
+        if acc_id not in self._all_account_ids():
+            return {"ok": False, "error": "未知账号或页面"}
+        cleaned_label = str(label or "").strip()[:60]
+        if not cleaned_label:
+            return {"ok": False, "error": "请填写倒计时提醒事项"}
+        try:
+            resolved_target = self._resolve_target_at(target_at, offset_days, offset_hours)
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "倒计时时间偏移参数无效"}
+        if not resolved_target:
+            return {"ok": False, "error": "请填写有效的目标日期时间或天数"}
+        timer_item = {
+            "id": "tm_" + uuid.uuid4().hex[:8],
+            "label": cleaned_label,
+            "target_at": resolved_target,
+            "created_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        }
+        with self._lock:
+            timers_map = self._persistent.setdefault("account_timers", {})
+            timers_map.setdefault(acc_id, []).append(timer_item)
+            self._save_state()
+        timers_snap, due_count = self._build_timers_snapshot()
+        return {
+            "ok": True,
+            "timer": timer_item,
+            "account_timers": timers_snap,
+            "due_timer_count": due_count,
+        }
+
+    def update_account_timer(self, acc_id: str, timer_id: str, label: str, target_at: str) -> dict:
+        """编辑已有的账号倒计时提醒。"""
+        if acc_id not in self._all_account_ids():
+            return {"ok": False, "error": "未知账号或页面"}
+        cleaned_label = str(label or "").strip()[:60]
+        if not cleaned_label:
+            return {"ok": False, "error": "请填写倒计时提醒事项"}
+        resolved_target = self._resolve_target_at(target_at)
+        if not resolved_target:
+            return {"ok": False, "error": "目标日期时间格式无效"}
+        found = False
+        with self._lock:
+            items = (self._persistent.get("account_timers") or {}).get(acc_id) or []
+            for item in items:
+                if str(item.get("id")) == str(timer_id):
+                    item["label"] = cleaned_label
+                    item["target_at"] = resolved_target
+                    found = True
+                    break
+            if found:
+                self._save_state()
+        if not found:
+            return {"ok": False, "error": "未找到对应倒计时记录"}
+        timers_snap, due_count = self._build_timers_snapshot()
+        return {"ok": True, "account_timers": timers_snap, "due_timer_count": due_count}
+
+    def delete_account_timer(self, acc_id: str, timer_id: str) -> dict:
+        """删除（或标记完成）一条账号倒计时提醒。"""
+        if acc_id not in self._all_account_ids():
+            return {"ok": False, "error": "未知账号或页面"}
+        removed = False
+        with self._lock:
+            timers_map = self._persistent.setdefault("account_timers", {})
+            items = timers_map.get(acc_id) or []
+            kept = [item for item in items if str(item.get("id")) != str(timer_id)]
+            if len(kept) != len(items):
+                removed = True
+                if kept:
+                    timers_map[acc_id] = kept
+                else:
+                    timers_map.pop(acc_id, None)
+                self._save_state()
+        if not removed:
+            return {"ok": False, "error": "未找到对应倒计时记录"}
+        timers_snap, due_count = self._build_timers_snapshot()
+        return {"ok": True, "account_timers": timers_snap, "due_timer_count": due_count}
+
     def get_snapshot(self) -> dict:
         with self._lock:
             channels_copy = {k: dict(v) for k, v in self._snapshots.items()}
@@ -803,6 +1155,7 @@ class GuardEngine:
             checked_at = self._last_checked_at
             ip_history_copy = list(self._persistent.get("ip_history", []))
             notes_copy = dict(self._persistent.get("account_notes", {}))
+        timers_snap, due_count = self._build_timers_snapshot()
 
         overall = "ok"
         alerts = []
@@ -828,6 +1181,8 @@ class GuardEngine:
             "events": events_copy,
             "ip_history": ip_history_copy,
             "account_notes": notes_copy,
+            "account_timers": timers_snap,
+            "due_timer_count": due_count,
             "last_checked_at": checked_at,
         }
 
