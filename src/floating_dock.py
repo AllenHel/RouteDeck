@@ -14,13 +14,8 @@ import webbrowser
 
 from PIL import Image, ImageDraw, ImageTk
 
-from .config import (
-    PANEL_HOST,
-    PANEL_PORT,
-    RUNTIME_DIR,
-    compute_dock_rect,
-    compute_drawer_badge_rect,
-)
+from .config import PANEL_HOST, PANEL_PORT, RUNTIME_DIR
+from .ui.geometry import compute_dock_rect, compute_drawer_badge_rect
 
 API_BASE = f"http://{PANEL_HOST}:{PANEL_PORT}"
 _DIRECT_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))

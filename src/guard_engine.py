@@ -6,9 +6,6 @@ import json
 import os
 from pathlib import Path
 import re
-import socket
-import subprocess
-import sys
 import threading
 import time
 from typing import Callable, Optional
@@ -19,11 +16,12 @@ from .config import (
     CHANNELS,
     CHECK_INTERVAL_SEC,
     MAX_FAILS_BEFORE_RESCUE,
-    MIHOMO_EXE,
     RUNTIME_DIR,
     STATE_FILE,
     append_log,
 )
+from .core.network import is_port_listening
+from .core.process_control import default_respawn_mihomo, stop_channel_mihomo
 
 
 def normalize_node_family(node_name: str) -> str:
@@ -89,60 +87,6 @@ def rank_same_family_candidates(
             scored.append((1, 0, idx, cand))
     scored.sort(key=lambda item: (item[0], item[1], item[2]))
     return [item[3] for item in scored]
-
-
-def is_port_listening(port: int, timeout: float = 0.5) -> bool:
-    """毫秒级检测本机 TCP 端口是否正在监听。"""
-    try:
-        with socket.create_connection(("127.0.0.1", port), timeout=timeout):
-            return True
-    except OSError:
-        return False
-
-
-def default_respawn_mihomo(ch_id: str, last_node: Optional[str] = None) -> bool:
-    """脱离父进程静默拉起指定区域的 Mihomo 代理引擎，并尽量恢复原节点。"""
-    ch = CHANNELS[ch_id]
-    cfg_path: Path = ch["config_path"]
-    runtime_dir: Path = ch["runtime_dir"]
-    if not MIHOMO_EXE.exists() or not cfg_path.exists():
-        append_log(f"{ch['label']}拉起失败：缺少引擎或配置文件")
-        return False
-    clash_client.ensure_mihomo_config_file_stability(cfg_path)
-    popen_kwargs: dict = {
-        "cwd": str(runtime_dir),
-        "stdin": subprocess.DEVNULL,
-        "stdout": subprocess.DEVNULL,
-        "stderr": subprocess.DEVNULL,
-    }
-    if sys.platform == "win32":
-        popen_kwargs["creationflags"] = (
-            getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
-            | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
-            | getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
-        )
-    else:
-        popen_kwargs["start_new_session"] = True
-    try:
-        subprocess.Popen(
-            [str(MIHOMO_EXE), "-d", str(runtime_dir), "-f", str(cfg_path)],
-            **popen_kwargs,
-        )
-    except Exception as exc:
-        append_log(f"{ch['label']}进程启动失败：{exc}")
-        return False
-
-    for _ in range(10):
-        if is_port_listening(ch["port"]) and is_port_listening(ch["ctrl_port"]):
-            break
-        time.sleep(0.3)
-
-    if last_node and is_port_listening(ch["ctrl_port"]):
-        try:
-            clash_client.switch_node(ch["ctrl_port"], ch["group"], last_node)
-        except Exception:
-            pass
-    return is_port_listening(ch["port"])
 
 
 class GuardEngine:
@@ -365,9 +309,7 @@ class GuardEngine:
         cfg_path = Path(ch.get("config_path") or (RUNTIME_DIR / ch_id / "config.yaml"))
         if self._stop_channel is not None:
             return bool(self._stop_channel(ch_id, cfg_path))
-        from . import config_manager
-
-        return bool(config_manager.stop_channel_mihomo(ch_id, cfg_path))
+        return bool(stop_channel_mihomo(ch_id, cfg_path))
 
     def check_channel(self, ch_id: str) -> dict:
         """执行单条受控家宽通道的存活、出口 IP 与方案 A 严锁巡检。"""

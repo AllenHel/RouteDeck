@@ -112,8 +112,8 @@ class TestMacWindowManagerLogic(unittest.TestCase):
                 "launch_args": [],
             }
         ]
-        with mock.patch("src.window_manager_mac.ACCOUNTS", fake_accounts), mock.patch(
-            "src.window_manager_mac._match_windows_to_accounts",
+        with mock.patch("src.platform.window_mac.ACCOUNTS", fake_accounts), mock.patch(
+            "src.platform.window_mac._match_windows_to_accounts",
             return_value=({"acc_demo_us": {}}, {"unsafe_default_pids": set(), "isolated_pids": {}, "shared_pids": {}}),
         ):
             r_off = launch_or_focus("acc_demo_us", port_check_fn=lambda _p: False)
@@ -128,8 +128,8 @@ class TestMacWindowManagerLogic(unittest.TestCase):
             self.assertFalse(r_alert["ok"])
             self.assertIn("异常告警", r_alert["error"])
 
-        with mock.patch("src.window_manager_mac.ACCOUNTS", fake_accounts), mock.patch(
-            "src.window_manager_mac._match_windows_to_accounts",
+        with mock.patch("src.platform.window_mac.ACCOUNTS", fake_accounts), mock.patch(
+            "src.platform.window_mac._match_windows_to_accounts",
             return_value=({"acc_demo_us": {}}, {"unsafe_default_pids": {999}, "isolated_pids": {}, "shared_pids": {}}),
         ):
             r_unsafe = launch_or_focus("acc_demo_us", port_check_fn=lambda _p: True)

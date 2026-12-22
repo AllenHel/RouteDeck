@@ -4,7 +4,6 @@
 from datetime import datetime
 import json
 import re
-import socket
 import threading
 import time
 from typing import Callable, Optional
@@ -12,6 +11,7 @@ import urllib.error
 import urllib.request
 
 from . import config
+from .core.network import is_port_listening
 
 _UPDATE_LOCK = threading.RLock()
 _CACHED_TS: float = 0.0
@@ -37,11 +37,7 @@ def parse_semver(tag: str) -> tuple[int, int, int]:
 def _is_port_open(port: int, timeout: float = 0.25) -> bool:
     if not port:
         return False
-    try:
-        with socket.create_connection(("127.0.0.1", int(port)), timeout=timeout):
-            return True
-    except OSError:
-        return False
+    return is_port_listening(int(port), timeout=timeout)
 
 
 def _candidate_proxy_ports(channels: dict) -> list[int]:

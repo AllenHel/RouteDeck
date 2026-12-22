@@ -2,9 +2,7 @@
 """RouteDeck 一体化总控面板与 API 服务（仅监听本机回环地址）。"""
 
 import http.server
-import importlib.util
 import json
-import subprocess
 import sys
 import threading
 import urllib.parse
@@ -13,7 +11,6 @@ from . import clash_client, config, config_manager, taskbar_helper, updater, win
 from .config import (
     APP_NAME,
     APP_VERSION,
-    BASE_DIR,
     CHANNELS,
     IS_MACOS,
     IS_WINDOWS,
@@ -24,109 +21,9 @@ from .config import (
     STATIC_DIR,
     append_log,
 )
+from .core.single_instance import acquire_single_instance_lock
 from .guard_engine import GuardEngine
-
-_MUTEX_HANDLE = None
-_LOCK_FILE_FP = None
-
-
-def _acquire_single_instance_mutex(name: str = "Global\\RouteDeckServer") -> bool:
-    global _MUTEX_HANDLE, _LOCK_FILE_FP
-    if IS_WINDOWS:
-        try:
-            import ctypes
-
-            handle = ctypes.windll.kernel32.CreateMutexW(None, False, name)
-            last_err = ctypes.windll.kernel32.GetLastError()
-            _MUTEX_HANDLE = handle
-            return last_err != 183
-        except Exception:
-            return True
-    try:
-        import fcntl
-
-        RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
-        fp = (RUNTIME_DIR / ".server.lock").open("w", encoding="utf-8")
-        fcntl.flock(fp.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        _LOCK_FILE_FP = fp
-        return True
-    except OSError:
-        return False
-    except Exception:
-        return True
-
-
-def _show_or_launch_dock() -> dict:
-    """Windows 唤醒或拉起右侧悬浮条；macOS 检查或拉起顶部菜单栏常驻图标。"""
-    if IS_WINDOWS:
-        import ctypes
-        from ctypes import wintypes
-
-        u32 = ctypes.windll.user32
-        WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-        found_hwnds: list[int] = []
-
-        def _cb(hwnd, _):
-            length = u32.GetWindowTextLengthW(hwnd)
-            if length > 0:
-                buf = ctypes.create_unicode_buffer(length + 1)
-                u32.GetWindowTextW(hwnd, buf, length + 1)
-                if buf.value == "代理总控悬浮条":
-                    found_hwnds.append(int(hwnd))
-            return True
-
-        u32.EnumWindows(WNDENUMPROC(_cb), 0)
-        if found_hwnds:
-            hwnd = found_hwnds[0]
-            u32.ShowWindow(hwnd, 8)
-            u32.SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010)
-            return {"ok": True, "action": "focused", "message": "已将右侧悬浮条置顶显示"}
-
-        pyw = sys.executable.replace("python.exe", "pythonw.exe")
-        if not pyw.lower().endswith("pythonw.exe"):
-            pyw = sys.executable
-        creationflags = (
-            getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
-            | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
-        )
-        subprocess.Popen(
-            [pyw, "-m", "src.floating_dock"],
-            cwd=str(BASE_DIR),
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            creationflags=creationflags,
-        )
-        return {"ok": True, "action": "launched", "message": "已重新拉起屏幕右侧悬浮条"}
-
-    if IS_MACOS:
-        try:
-            chk = subprocess.run(
-                ["pgrep", "-f", r"src\.mac_menubar"],
-                capture_output=True,
-                timeout=2,
-            )
-            if chk.returncode == 0:
-                return {"ok": True, "action": "running", "message": "顶部菜单栏状态图标已在运行（屏幕右上角）"}
-        except Exception:
-            pass
-
-        if importlib.util.find_spec("rumps") is None:
-            return {
-                "ok": False,
-                "error": "尚未安装 rumps 组件（可运行 pip3 install rumps），网页总控台可正常使用",
-            }
-        subprocess.Popen(
-            [sys.executable, "-m", "src.mac_menubar"],
-            cwd=str(BASE_DIR),
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,
-        )
-        return {"ok": True, "action": "launched", "message": "已在屏幕右上角启动顶部菜单栏状态图标"}
-
-    return {"ok": False, "error": "当前操作系统暂不支持桌面悬浮组件"}
+from .platform.dock_launcher import show_or_launch_dock
 
 
 def make_handler(engine: GuardEngine):
@@ -413,7 +310,7 @@ def make_handler(engine: GuardEngine):
                     res = engine.set_account_note(acc_id, str(body.get("note") or ""))
                     self._send_json(res, 200 if res.get("ok") else 400)
                 elif path == "/api/dock/show":
-                    res = _show_or_launch_dock()
+                    res = show_or_launch_dock()
                     self._send_json(res, 200 if res.get("ok") else 500)
                 elif path == "/api/update/check":
                     res = updater.check_for_updates(force=True)
@@ -484,7 +381,11 @@ def make_handler(engine: GuardEngine):
 
 
 def main() -> None:
-    if not _acquire_single_instance_mutex():
+    if not acquire_single_instance_lock(
+        "Global\\RouteDeckServer",
+        RUNTIME_DIR / ".server.lock",
+        is_windows=IS_WINDOWS,
+    ):
         print("总控服务已在运行，跳过重复启动。")
         sys.exit(0)
 

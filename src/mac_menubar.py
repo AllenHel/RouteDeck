@@ -9,7 +9,8 @@ import time
 import urllib.request
 import webbrowser
 
-from .config import PANEL_HOST, PANEL_PORT, RUNTIME_DIR, compute_drawer_badge_rect
+from .config import PANEL_HOST, PANEL_PORT, RUNTIME_DIR
+from .ui.geometry import compute_drawer_badge_rect
 
 BASE_URL = f"http://{PANEL_HOST}:{PANEL_PORT}"
 _DIRECT_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))

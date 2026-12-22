@@ -36,7 +36,9 @@
       "trusted_isp_keywords": [
         "biglobe", "sony", "nuro", "ntt", "softbank", "kddi", "au one",
         "ocn", "so-net", "nifty", "asahi net", "iij", "jcom", "bbtec",
-        "plala", "dti", "vectant", "arteria", "optage", "eo"
+        "plala", "dti", "vectant", "arteria", "optage", "eo", "multifeed", "transix",
+        "its communications", "itscom", "jpne", "v6plus", "k-opticom", "commufa",
+        "chubu telecommunications", "qtnet", "stnet", "tokai"
       ],
       "blocked_isp_keywords": [
         "amazon", "aws", "google cloud", "digitalocean", "vultr", "linode",

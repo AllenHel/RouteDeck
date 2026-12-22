@@ -1136,6 +1136,7 @@ class TestUpdater(unittest.TestCase):
         if sys.platform != "win32":
             return
         from src import window_manager
+        from src.platform import window_win
 
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -1158,8 +1159,8 @@ class TestUpdater(unittest.TestCase):
             }
 
             # 1. 外部未受控运行 -> 严格拦截
-            with patch.object(window_manager, "ACCOUNTS", [acc]), patch.object(
-                window_manager,
+            with patch.object(window_win, "ACCOUNTS", [acc]), patch.object(
+                window_win,
                 "_match_windows_to_accounts",
                 return_value=(
                     {"app_demo": {"running": True, "app_proxy_state": "unsafe_external", "app_proxy_warning": "外部手动启动，已拦截"}},
@@ -1173,8 +1174,8 @@ class TestUpdater(unittest.TestCase):
                 self.assertIn("已拦截", r_block["error"])
 
             # 2. 端口离线 -> 阻止启动
-            with patch.object(window_manager, "ACCOUNTS", [acc]), patch.object(
-                window_manager,
+            with patch.object(window_win, "ACCOUNTS", [acc]), patch.object(
+                window_win,
                 "_match_windows_to_accounts",
                 return_value=({"app_demo": {"running": False, "app_proxy_state": "stopped"}}, {"unsafe_default_pids": set()}),
             ):
@@ -1195,8 +1196,8 @@ class TestUpdater(unittest.TestCase):
                 captured["env"] = kwargs.get("env") or {}
                 return _FakeProc()
 
-            with patch.object(window_manager, "ACCOUNTS", [acc]), patch.object(
-                window_manager,
+            with patch.object(window_win, "ACCOUNTS", [acc]), patch.object(
+                window_win,
                 "_match_windows_to_accounts",
                 return_value=({"app_demo": {"running": False, "app_proxy_state": "stopped"}}, {"unsafe_default_pids": set()}),
             ):

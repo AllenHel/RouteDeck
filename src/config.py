@@ -6,10 +6,23 @@ from datetime import datetime
 import json
 import os
 from pathlib import Path
-import shlex
 import shutil
 import sys
 import threading
+
+from .core.logging_utils import append_log_to_file
+from .core.managed_apps import (
+    _normalize_exec_path_str,
+    build_app_launch_args,
+    build_app_proxy_env,
+    clear_managed_app_record as _clear_managed_app_record,
+    evaluate_managed_app_state,
+    is_chromium_like_executable,
+    load_managed_app_records as _load_managed_app_records,
+    normalize_app_args,
+    save_managed_app_record as _save_managed_app_record,
+)
+from .ui.geometry import compute_dock_rect, compute_drawer_badge_rect
 
 IS_WINDOWS = sys.platform == "win32"
 IS_MACOS = sys.platform == "darwin"
@@ -32,7 +45,6 @@ GITHUB_REPO = "AllenHel/RouteDeck"
 GITHUB_RELEASES_URL = f"https://github.com/{GITHUB_REPO}/releases"
 UPDATE_CHECK_TTL_SEC = 6 * 3600
 CONFIG_ERROR: str = ""
-_MANAGED_APPS_LOCK = threading.RLock()
 
 
 def _expand_path(raw: str) -> Path | None:
@@ -156,187 +168,21 @@ def _load_raw_config() -> tuple[dict, bool, str]:
 
 
 _CFG_LOCK = threading.RLock()
-_LOG_LOCK = threading.Lock()
-
-
-def normalize_app_args(raw_args, is_windows: bool = IS_WINDOWS) -> list[str]:
-    """将桌面软件附加启动参数统一规范化为字符串列表。"""
-    if not raw_args:
-        return []
-    if isinstance(raw_args, list):
-        return [str(x).strip() for x in raw_args if str(x).strip()]
-    s = str(raw_args).strip()
-    if not s:
-        return []
-    try:
-        tokens = shlex.split(s, posix=not is_windows)
-    except ValueError:
-        tokens = s.split()
-    cleaned: list[str] = []
-    for tok in tokens:
-        t = tok.strip()
-        if is_windows and len(t) >= 2 and ((t[0] == '"' and t[-1] == '"') or (t[0] == "'" and t[-1] == "'")):
-            t = t[1:-1]
-        if t:
-            cleaned.append(t)
-    return cleaned
-
-
-def _normalize_exec_path_str(raw: str) -> str:
-    s = str(raw or "").strip()
-    if len(s) >= 2 and ((s[0] == '"' and s[-1] == '"') or (s[0] == "'" and s[-1] == "'")):
-        s = s[1:-1].strip()
-    if not s:
-        return ""
-    return os.path.expanduser(os.path.expandvars(s))
-
-
-def build_app_proxy_env(port: int, acc_id: str = "", base_env: dict | None = None) -> dict[str, str]:
-    """构造注入给桌面软件的标准代理环境变量字典。"""
-    env = {str(k): str(v) for k, v in (base_env if base_env is not None else os.environ).items()}
-    p = int(port or 0)
-    if p > 0:
-        proxy_url = f"http://127.0.0.1:{p}"
-        for key in ("HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"):
-            env[key] = proxy_url
-        env["NO_PROXY"] = "localhost,127.0.0.1,::1"
-        env["no_proxy"] = "localhost,127.0.0.1,::1"
-        env["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = f"--proxy-server={proxy_url}"
-        env["ROUTEDECK_PROXY_PORT"] = str(p)
-    if acc_id:
-        env["ROUTEDECK_MANAGED_ACCOUNT"] = str(acc_id)
-    return env
-
-
-def is_chromium_like_executable(exec_path: Path) -> bool:
-    """探测桌面程序是否为 Electron / Chromium / CEF 内核，以便自动注入 --proxy-server 参数。"""
-    try:
-        p = Path(exec_path)
-    except Exception:
-        return False
-    check_dirs: list[Path] = []
-    if p.suffix.lower() == ".app":
-        check_dirs.extend([p / "Contents" / "Frameworks", p / "Contents" / "Resources"])
-    else:
-        parent = p.parent
-        check_dirs.append(parent)
-        check_dirs.append(parent / "resources")
-        if parent.name == "MacOS" and parent.parent.name == "Contents":
-            check_dirs.extend([parent.parent / "Frameworks", parent.parent / "Resources"])
-
-    markers = (
-        "resources.pak",
-        "chrome_100_percent.pak",
-        "icudtl.dat",
-        "electron.asar",
-        "app.asar",
-        "Electron Framework.framework",
-        "Chromium Embedded Framework.framework",
-    )
-    for d in check_dirs:
-        for m in markers:
-            if (d / m).exists():
-                return True
-    return False
-
-
-def build_app_launch_args(
-    exec_path: Path,
-    port: int,
-    extra_args: list[str] | None = None,
-    proxy_inject: bool = True,
-) -> list[str]:
-    """构建托管桌面软件的启动命令行参数列表。"""
-    args = [str(x) for x in (extra_args or []) if str(x).strip()]
-    p = int(port or 0)
-    if proxy_inject and p > 0 and is_chromium_like_executable(exec_path):
-        has_proxy_flag = any(a.lower().startswith("--proxy-server") for a in args)
-        if not has_proxy_flag:
-            args.insert(0, f"--proxy-server=http://127.0.0.1:{p}")
-    return args
 
 
 def load_managed_app_records(records_file: Path | None = None) -> dict[str, dict]:
-    """读取由 RouteDeck 托管启动的桌面软件运行记录。"""
-    fpath = records_file or MANAGED_APPS_FILE
-    with _MANAGED_APPS_LOCK:
-        if not fpath.exists():
-            return {}
-        try:
-            data = json.loads(fpath.read_text(encoding="utf-8"))
-            return data if isinstance(data, dict) else {}
-        except Exception:
-            return {}
+    """读取由 RouteDeck 托管启动的桌面软件运行记录（默认使用 MANAGED_APPS_FILE）。"""
+    return _load_managed_app_records(records_file or MANAGED_APPS_FILE)
 
 
 def save_managed_app_record(acc_id: str, record: dict, records_file: Path | None = None) -> None:
-    """原子更新单条托管桌面软件运行记录。"""
-    fpath = records_file or MANAGED_APPS_FILE
-    with _MANAGED_APPS_LOCK:
-        data = load_managed_app_records(fpath)
-        data[str(acc_id)] = copy.deepcopy(record)
-        fpath.parent.mkdir(parents=True, exist_ok=True)
-        tmp = fpath.with_suffix(".tmp")
-        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-        tmp.replace(fpath)
+    """原子更新单条托管桌面软件运行记录（默认使用 MANAGED_APPS_FILE）。"""
+    _save_managed_app_record(acc_id, record, records_file or MANAGED_APPS_FILE)
 
 
 def clear_managed_app_record(acc_id: str, records_file: Path | None = None) -> None:
-    """清理指定桌面软件的托管启动记录。"""
-    fpath = records_file or MANAGED_APPS_FILE
-    with _MANAGED_APPS_LOCK:
-        data = load_managed_app_records(fpath)
-        if str(acc_id) in data:
-            data.pop(str(acc_id), None)
-            fpath.parent.mkdir(parents=True, exist_ok=True)
-            tmp = fpath.with_suffix(".tmp")
-            tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-            tmp.replace(fpath)
-
-
-def evaluate_managed_app_state(
-    acc: dict,
-    running_pids: set[int],
-    cmdline_map: dict[int, str],
-    record: dict | None,
-    proc_create_times: dict[int, float] | None = None,
-) -> tuple[str, str]:
-    """评估托管桌面软件运行态与防裸连风险：(state, warning_msg)。"""
-    exec_path = str(acc.get("executable_path") or "").strip()
-    if not exec_path or not acc.get("proxy_inject"):
-        return "unmanaged", ""
-    if not running_pids:
-        return "stopped", ""
-
-    port = int(acc.get("port") or 0)
-    name = str(acc.get("name") or acc.get("id") or "该软件")
-    if record:
-        rec_port = int(record.get("port") or 0)
-        if rec_port != port:
-            return (
-                "port_mismatch",
-                f"「{name}」当前运行在旧端口 {rec_port}，与当前绑定端口 {port} 不一致，请先关闭旧窗口再从总控台重启",
-            )
-        tracked = {int(x) for x in (record.get("tracked_pids") or []) if str(x).isdigit()}
-        if running_pids & tracked:
-            return "managed_ok", ""
-        if port > 0 and any(f"127.0.0.1:{port}" in str(cmdline_map.get(pid) or "") for pid in running_pids):
-            return "managed_ok", ""
-        launched_at = float(record.get("launched_at") or 0.0)
-        if launched_at > 0 and proc_create_times:
-            if any(float(proc_create_times.get(pid) or 0.0) >= launched_at - 2.0 for pid in running_pids):
-                return "managed_ok", ""
-        return (
-            "unsafe_external",
-            f"检测到「{name}」是在外部手动启动的，未确认走当前通道（端口 {port}），为防裸连已拦截，请先关闭旧窗口再由总控台启动",
-        )
-
-    if port > 0 and any(f"127.0.0.1:{port}" in str(cmdline_map.get(pid) or "") for pid in running_pids):
-        return "managed_ok", ""
-    return (
-        "unsafe_external",
-        f"检测到「{name}」是在外部手动启动的，未确认走当前通道（端口 {port}），为防裸连已拦截，请先关闭旧窗口再由总控台启动",
-    )
+    """清理指定桌面软件的托管启动记录（默认使用 MANAGED_APPS_FILE）。"""
+    _clear_managed_app_record(acc_id, records_file or MANAGED_APPS_FILE)
 
 
 def normalize_start_url(raw: str | None) -> str:
@@ -482,76 +328,4 @@ def reload_runtime_config(
 
 def append_log(message: str) -> None:
     """线程安全地追加一条脱敏运维日志。"""
-    LOGS_DIR.mkdir(parents=True, exist_ok=True)
-    ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    line = f"[{ts}] {message}\n"
-    with _LOG_LOCK:
-        try:
-            if LOG_FILE.exists() and LOG_FILE.stat().st_size > 1_000_000:
-                lines = LOG_FILE.read_text(encoding="utf-8", errors="ignore").splitlines()
-                LOG_FILE.write_text("\n".join(lines[-2000:]) + "\n", encoding="utf-8")
-            with LOG_FILE.open("a", encoding="utf-8") as f:
-                f.write(line)
-        except OSError:
-            pass
-
-
-def compute_drawer_badge_rect(
-    win_rect: list[int] | tuple[int, int, int, int],
-    expanded: bool,
-    expanded_w: int,
-    platform_name: str = PLATFORM_NAME,
-    right_reserve: int | None = None,
-    collapsed_w: int = 14,
-    height: int = 28,
-) -> tuple[int, int, int, int]:
-    """计算贴合 Chrome「问问 Gemini」左侧的伸缩隐藏竖条屏幕坐标 (x, y, w, h)。"""
-    left, top, right, _bottom = [int(v) for v in win_rect[:4]]
-    reserve = int(right_reserve) if right_reserve is not None else (132 if platform_name == "macos" else 280)
-    cw = max(10, int(collapsed_w))
-    h = max(20, int(height))
-
-    anchor_right = max(left + cw + 20, min(right - 16, right - reserve))
-    if expanded:
-        max_avail = max(cw, anchor_right - left - 16)
-        w = min(max(cw, int(expanded_w)), max_avail)
-    else:
-        w = cw
-
-    x = anchor_right - w
-    # Windows 最大化窗口 top 通常为 -8px 隐形边框，向下 14px 正好与 Gemini 药丸按钮垂直齐平
-    y = max(6, top + 14) if (platform_name != "macos" and top < 0) else max(4, top + 7)
-    return int(x), int(y), int(w), int(h)
-
-
-def compute_dock_rect(
-    anchor_x: int,
-    anchor_y: int,
-    expanded: bool,
-    screen_w: int,
-    screen_h: int,
-    collapsed_w: int = 32,
-    collapsed_h: int = 138,
-    expanded_w: int = 314,
-    expanded_h: int = 320,
-    margin: int = 4,
-) -> tuple[int, int, int, int]:
-    """计算可自由拖动悬浮窗在收起/展开态的屏幕坐标 (x, y, w, h)，自动防越界并向屏幕内侧展开。"""
-    sw = max(320, int(screen_w))
-    sh = max(240, int(screen_h))
-    cw = max(24, int(collapsed_w))
-    ch = max(60, int(collapsed_h))
-    ew = min(max(200, int(expanded_w)), sw - 12)
-    eh = min(max(180, int(expanded_h)), sh - 12)
-    m = max(0, int(margin))
-
-    cx = max(m, min(int(anchor_x), max(m, sw - cw - m)))
-    cy = max(m, min(int(anchor_y), max(m, sh - ch - m)))
-    if not expanded:
-        return cx, cy, cw, ch
-
-    is_right = (cx + cw / 2.0) >= (sw / 2.0)
-    raw_ex = (cx + cw - ew) if is_right else cx
-    ex = max(6, min(raw_ex, max(6, sw - ew - 6)))
-    ey = max(6, min(cy, max(6, sh - eh - 6)))
-    return int(ex), int(ey), int(ew), int(eh)
+    append_log_to_file(LOG_FILE, message)
