@@ -12,10 +12,12 @@ import urllib.error
 import yaml
 
 from src.clash_client import (
+    ANTHROPIC_BLOCK_RULES,
     DEFAULT_MIHOMO_STABILITY_OPTIONS,
     _merge_proxies,
     _parse_exit_ip_payload,
     clear_exit_ip_geo_cache,
+    ensure_anthropic_block_rules,
     ensure_mihomo_config_file_stability,
     ensure_mihomo_stability_options,
     filter_subscription_proxies,
@@ -606,6 +608,66 @@ class TestSubscriptionAndExample(unittest.TestCase):
             for parsed in (jp_after, us_after):
                 for key, val in DEFAULT_MIHOMO_STABILITY_OPTIONS.items():
                     self.assertEqual(parsed.get(key), val)
+                rules_list = parsed.get("rules") or []
+                match_idx = next(i for i, r in enumerate(rules_list) if str(r).upper().startswith("MATCH,"))
+                for br in ANTHROPIC_BLOCK_RULES:
+                    self.assertIn(br, rules_list)
+                    self.assertLess(rules_list.index(br), match_idx)
+
+    def test_ensure_anthropic_block_rules_idempotent_and_before_match(self):
+        # 规则被错放到 MATCH 之后时应自动修正到顶部
+        misplaced_cfg = {
+            "rules": ["MATCH,JP", *ANTHROPIC_BLOCK_RULES[:2], "DOMAIN-SUFFIX,example.com,DIRECT"],
+        }
+        fixed, changed = ensure_anthropic_block_rules(misplaced_cfg)
+        self.assertTrue(changed)
+        self.assertEqual(
+            fixed["rules"][:len(ANTHROPIC_BLOCK_RULES)],
+            list(ANTHROPIC_BLOCK_RULES),
+        )
+        self.assertIn("DOMAIN-SUFFIX,example.com,DIRECT", fixed["rules"])
+        self.assertLess(
+            fixed["rules"].index(ANTHROPIC_BLOCK_RULES[-1]),
+            fixed["rules"].index("MATCH,JP"),
+        )
+        _, changed_again = ensure_anthropic_block_rules(fixed)
+        self.assertFalse(changed_again)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            legacy_yaml = root / "legacy.yaml"
+            legacy_yaml.write_text(
+                yaml.safe_dump(
+                    {
+                        "mixed-port": 17893,
+                        **DEFAULT_MIHOMO_STABILITY_OPTIONS,
+                        "proxies": [],
+                        "proxy-groups": [{"name": "JP", "type": "select", "proxies": []}],
+                        "rules": ["MATCH,JP"],
+                    },
+                    allow_unicode=True,
+                    sort_keys=False,
+                ),
+                encoding="utf-8",
+            )
+            self.assertTrue(ensure_mihomo_config_file_stability(legacy_yaml))
+            self.assertFalse(ensure_mihomo_config_file_stability(legacy_yaml))
+            reloaded = yaml.safe_load(legacy_yaml.read_text(encoding="utf-8"))
+            match_idx = reloaded["rules"].index("MATCH,JP")
+            for br in ANTHROPIC_BLOCK_RULES:
+                self.assertIn(br, reloaded["rules"])
+                self.assertLess(reloaded["rules"].index(br), match_idx)
+
+            gen_path = write_channel_mihomo_config(
+                "blockdemo",
+                17896,
+                19096,
+                "BLOCKDEMO",
+                [{"name": "n1", "type": "http", "server": "198.51.100.1", "port": 8080}],
+                runtime_dir=root / "rt",
+            )
+            gen_cfg = yaml.safe_load(gen_path.read_text(encoding="utf-8"))
+            self.assertEqual(gen_cfg["rules"], [*ANTHROPIC_BLOCK_RULES, "MATCH,BLOCKDEMO"])
 
     def test_ensure_mihomo_stability_options_and_writers(self):
         cfg, changed = ensure_mihomo_stability_options({"keep-alive-idle": 0, "disable-keep-alive": True})

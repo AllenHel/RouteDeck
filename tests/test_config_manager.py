@@ -523,6 +523,7 @@ class TestConfigManagerCrudAndGuard(unittest.TestCase):
         self.assertTrue(raw_res["ok"])
         parsed = yaml.safe_load(raw_res["yaml_text"])
         parsed["mode"] = "rule"
+        parsed["rules"] = ["MATCH," + ch["group"]]
         good_yaml = config_manager.save_channel_raw_yaml(
             ch_id,
             yaml.safe_dump(parsed, allow_unicode=True, sort_keys=False),
@@ -532,6 +533,12 @@ class TestConfigManagerCrudAndGuard(unittest.TestCase):
         )
         self.assertTrue(good_yaml["ok"])
         self.assertTrue((self.rt_dir / ch_id / "config.yaml.bak").is_file())
+        saved_yaml = yaml.safe_load((self.rt_dir / ch_id / "config.yaml").read_text(encoding="utf-8"))
+        from src.clash_client import ANTHROPIC_BLOCK_RULES
+        match_idx = saved_yaml["rules"].index("MATCH," + ch["group"])
+        for br in ANTHROPIC_BLOCK_RULES:
+            self.assertIn(br, saved_yaml["rules"])
+            self.assertLess(saved_yaml["rules"].index(br), match_idx)
 
     def test_floating_dock_menu_blocks_topmost_and_collapse(self):
         import time
@@ -1216,6 +1223,45 @@ class TestUpdater(unittest.TestCase):
             saved = config.load_managed_app_records(rec_file)
             self.assertEqual(saved["app_demo"]["port"], 17894)
             self.assertIn(54321, saved["app_demo"]["tracked_pids"])
+
+    def test_server_blocks_anthropic_ua_and_serves_robots_txt(self):
+        import http.server
+        import threading
+        import urllib.error
+        import urllib.request
+        from src.server import make_handler
+
+        class _DummyEngine:
+            def get_snapshot(self):
+                return {"channels": {}, "overall": "ok"}
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), make_handler(_DummyEngine()))
+        port = srv.server_address[1]
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            req_robots = urllib.request.Request(
+                f"http://127.0.0.1:{port}/robots.txt",
+                headers={"User-Agent": "RouteDeck-Test/1.0"},
+            )
+            with opener.open(req_robots, timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+                body = resp.read().decode("utf-8")
+                self.assertIn("User-agent: ClaudeBot", body)
+                self.assertIn("Disallow: /", body)
+
+            for bad_ua in ("ClaudeBot/1.0", "Mozilla/5.0 anthropic-ai", "claude-code/1.0"):
+                req_blocked = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/health",
+                    headers={"User-Agent": bad_ua},
+                )
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    opener.open(req_blocked, timeout=5)
+                self.assertEqual(ctx.exception.code, 403)
+        finally:
+            srv.shutdown()
+            srv.server_close()
 
 
 if __name__ == "__main__":

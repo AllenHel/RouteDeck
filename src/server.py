@@ -26,6 +26,24 @@ from .guard_engine import GuardEngine
 from .platform.dock_launcher import show_or_launch_dock
 
 
+BLOCKED_ANTHROPIC_UA_TOKENS: tuple[str, ...] = (
+    "claudebot",
+    "claude-web",
+    "claude-user",
+    "claude-searchbot",
+    "anthropic-ai",
+    "claude-code",
+)
+
+ROBOTS_TXT_BODY = (
+    "User-agent: ClaudeBot\nDisallow: /\n\n"
+    "User-agent: Claude-Web\nDisallow: /\n\n"
+    "User-agent: Claude-User\nDisallow: /\n\n"
+    "User-agent: Claude-SearchBot\nDisallow: /\n\n"
+    "User-agent: anthropic-ai\nDisallow: /\n"
+)
+
+
 def make_handler(engine: GuardEngine):
     class ControlHandler(http.server.BaseHTTPRequestHandler):
         def log_message(self, fmt, *args):
@@ -70,7 +88,10 @@ def make_handler(engine: GuardEngine):
             self.wfile.write(body)
 
         def _verify_local_request(self, is_write: bool = False) -> str | None:
-            """校验本地 Host（防 DNS rebinding）与写操作跨站 Origin/Referer。"""
+            """校验 Anthropic UA 封禁、本地 Host（防 DNS rebinding）与写操作跨站 Origin/Referer。"""
+            ua_low = str(self.headers.get("User-Agent") or "").strip().lower()
+            if ua_low and any(tok in ua_low for tok in BLOCKED_ANTHROPIC_UA_TOKENS):
+                return "依据本仓库 MITNC-1.0 协议，已拦截 Anthropic / Claude 客户端访问"
             allowed_hosts = {"127.0.0.1", "localhost", "::1"}
             host_hdr = str(self.headers.get("Host") or "").strip()
             if host_hdr:
@@ -136,6 +157,15 @@ def make_handler(engine: GuardEngine):
                 if path in ("/", "/index.html"):
                     index_file = STATIC_DIR / "index.html"
                     self._send_html(index_file.read_text(encoding="utf-8"))
+                elif path == "/robots.txt":
+                    body = ROBOTS_TXT_BODY.encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/plain; charset=utf-8")
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("X-Content-Type-Options", "nosniff")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
                 elif path == "/api/health":
                     self._send_json({"ok": True, "service": APP_NAME})
                 elif path == "/api/status":

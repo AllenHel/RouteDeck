@@ -348,6 +348,23 @@ class TestMacMenubarAndScripts(unittest.TestCase):
         self.assertGreater(topbar_pos, 0)
         self.assertGreater(banners_pos, rel_pos)
         self.assertGreater(rel_pos, topbar_pos)
+        self.assertIn('id="declaude-badge"', html)
+
+    def test_declaude_license_and_docs_contract(self):
+        lic_text = (ROOT / "LICENSE").read_text(encoding="utf-8")
+        self.assertIn("MITNC-1.0", lic_text)
+        self.assertIn("Anthropic, PBC", lic_text)
+
+        readme_text = (ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn("License: MITNC-1.0", readme_text)
+        assistant_line = next(
+            line for line in readme_text.splitlines() if "发给你的 AI 编程助手" in line
+        )
+        self.assertNotIn("Cursor / Claude", assistant_line)
+
+        setup_text = (ROOT / "AGENT_SETUP.md").read_text(encoding="utf-8")
+        self.assertIn("MITNC-1.0", setup_text)
+        self.assertNotIn("Cursor / Claude", setup_text)
 
     def test_floating_dock_collapsed_text_complete_and_no_hover_expand(self):
         dock_src = (ROOT / "src" / "floating_dock.py").read_text(encoding="utf-8")

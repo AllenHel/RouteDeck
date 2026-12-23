@@ -404,6 +404,11 @@
   .ver-badge.has-update {
     background: var(--blue-bg); color: #7dd3fc; border-color: rgba(56, 189, 248, 0.5);
   }
+  .declaude-badge {
+    font-size: 11px; font-weight: 700; padding: 3px 9px; border-radius: 999px;
+    background: var(--alert-bg); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.45);
+    white-space: nowrap;
+  }
   .banner.info {
     background: rgba(14, 116, 144, 0.2); border: 1px solid rgba(56, 189, 248, 0.45); color: #e0f2fe;
   }
@@ -454,6 +459,7 @@
       <div class="brand">
         <h1>RouteDeck 总控台</h1>
         <span id="ver-badge" class="ver-badge" onclick="checkUpdateNow()" title="点击检查最新版本">v1.4.0</span>
+        <span id="declaude-badge" class="declaude-badge" title="MIT + NO CLAUDE (MITNC-1.0)：受控代理通道已内置拦截 Anthropic 域名">#DeClaude · MITNC-1.0</span>
         <span id="overall-pill" class="pill ok"><span class="dot"></span><span id="overall-text">检查中...</span></span>
         <div class="view-tabs">
           <button id="vtab-dashboard" class="view-tab active" onclick="switchMainView('dashboard')">总控看板</button>

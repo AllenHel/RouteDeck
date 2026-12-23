@@ -60,7 +60,7 @@ def write_channel_mihomo_config(
                 "proxies": proxy_names,
             }
         ],
-        "rules": [f"MATCH,{group}"],
+        "rules": [*clash_client.ANTHROPIC_BLOCK_RULES, f"MATCH,{group}"],
     }
     cfg_path.write_text(
         yaml.safe_dump(cfg_obj, allow_unicode=True, sort_keys=False),
@@ -655,6 +655,7 @@ def apply_subscription_proxies_to_channel(
             cfg["proxy-groups"] = [{"name": group, "type": "select", "proxies": [p["name"] for p in final_proxies]}]
 
         clash_client.ensure_mihomo_stability_options(cfg)
+        clash_client.ensure_anthropic_block_rules(cfg)
         shutil.copy2(cfg_path, cfg_path.with_suffix(".yaml.bak"))
         cfg_path.write_text(yaml.safe_dump(cfg, allow_unicode=True, sort_keys=False), encoding="utf-8")
 
@@ -827,6 +828,7 @@ def update_channel_clash_settings(
                 cfg["dns"] = existing_dns
 
         clash_client.ensure_mihomo_stability_options(cfg)
+        clash_client.ensure_anthropic_block_rules(cfg)
         raw_snapshot = copy.deepcopy(raw)
         bak_path = cfg_path.with_suffix(".yaml.bak")
         shutil.copy2(cfg_path, bak_path)
@@ -979,7 +981,13 @@ def save_channel_raw_yaml(
         bak_path = cfg_path.with_suffix(".yaml.bak")
         if cfg_path.is_file():
             shutil.copy2(cfg_path, bak_path)
-        cfg_path.write_text(yaml_text, encoding="utf-8")
+        _, block_changed = clash_client.ensure_anthropic_block_rules(parsed)
+        out_yaml = (
+            yaml.safe_dump(parsed, allow_unicode=True, sort_keys=False)
+            if block_changed
+            else yaml_text
+        )
+        cfg_path.write_text(out_yaml, encoding="utf-8")
 
         target["port"] = new_port
         target["ctrl_port"] = new_ctrl_port

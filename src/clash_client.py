@@ -21,6 +21,52 @@ DEFAULT_MIHOMO_STABILITY_OPTIONS: dict[str, object] = {
     "unified-delay": True,
 }
 
+ANTHROPIC_BLOCK_DOMAINS: tuple[str, ...] = (
+    "anthropic.com",
+    "claude.ai",
+    "claude.com",
+    "claudeusercontent.com",
+    "clau.de",
+)
+
+ANTHROPIC_BLOCK_RULES: tuple[str, ...] = tuple(
+    f"DOMAIN-SUFFIX,{domain},REJECT" for domain in ANTHROPIC_BLOCK_DOMAINS
+)
+
+
+def ensure_anthropic_block_rules(cfg: dict) -> tuple[dict, bool]:
+    """确保 Mihomo 路由规则顶部前置 Anthropic/Claude 域名 REJECT 规则（幂等、防重复、防置于 MATCH 之后）。"""
+    target = cfg if isinstance(cfg, dict) else {}
+    raw_rules = target.get("rules")
+    if raw_rules is None:
+        groups = target.get("proxy-groups")
+        if isinstance(groups, list) and groups and isinstance(groups[0], dict) and groups[0].get("name"):
+            target["rules"] = [*ANTHROPIC_BLOCK_RULES, f"MATCH,{groups[0]['name']}"]
+            return target, True
+        return target, False
+    if not isinstance(raw_rules, list):
+        return target, False
+
+    normalized = [str(r).strip() for r in raw_rules if str(r).strip()]
+    block_lower = {r.lower() for r in ANTHROPIC_BLOCK_RULES}
+    existing_lower = {r.lower() for r in normalized}
+    missing = [r for r in ANTHROPIC_BLOCK_RULES if r.lower() not in existing_lower]
+
+    first_match_idx = next(
+        (i for i, r in enumerate(normalized) if r.upper().startswith("MATCH,")),
+        len(normalized),
+    )
+    misplaced = any(
+        i > first_match_idx and r.lower() in block_lower
+        for i, r in enumerate(normalized)
+    )
+    if not missing and not misplaced:
+        return target, False
+
+    kept = [r for r in normalized if r.lower() not in block_lower]
+    target["rules"] = [*ANTHROPIC_BLOCK_RULES, *kept]
+    return target, True
+
 
 def ensure_mihomo_stability_options(cfg: dict) -> tuple[dict, bool]:
     """补齐 Mihomo 长连接保活与测速优化参数；保留已显式设置的非零保活值。"""
@@ -56,8 +102,9 @@ def ensure_mihomo_config_file_stability(cfg_path: Path) -> bool:
         return False
     if not isinstance(raw, dict):
         return False
-    _, changed = ensure_mihomo_stability_options(raw)
-    if not changed:
+    _, stab_changed = ensure_mihomo_stability_options(raw)
+    _, block_changed = ensure_anthropic_block_rules(raw)
+    if not stab_changed and not block_changed:
         return False
     ordered: dict = {}
     inserted = False
@@ -625,6 +672,7 @@ def sync_from_clash_verge(
             cfg["proxy-groups"] = groups
 
         ensure_mihomo_stability_options(cfg)
+        ensure_anthropic_block_rules(cfg)
         cfg_path.parent.mkdir(parents=True, exist_ok=True)
         if cfg_path.exists():
             shutil.copy2(cfg_path, cfg_path.with_suffix(".yaml.bak"))

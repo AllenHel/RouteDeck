@@ -1,5 +1,10 @@
 # RouteDeck
 
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
+[![#DeClaude](https://img.shields.io/badge/%23DeClaude-Anthropic%20Blocked-crimson.svg)](LICENSE)
+
+> **#DeClaude 立场声明**：本项目已切换至 **[MIT + NO CLAUDE (MITNC-1.0)](LICENSE)** 协议——对全球开发者保持 MIT 同等开放，**明确禁止 Anthropic 及其关联方、模型（Claude / Claude Code）与爬虫（ClaudeBot 等）使用、训练或分发本项目**。同时，所有受控 Mihomo 代理通道默认内置对 Anthropic 官方域名（`anthropic.com`、`claude.ai`、`claude.com`、`claudeusercontent.com`、`clau.de`）的 `REJECT` 拦截规则，本地总控服务默认拒绝 Anthropic / Claude 爬虫与客户端请求。
+
 **Windows & macOS 双平台多账号独立窗口与纯净家宽代理防关联总控台** —— 专为多区域、多账号长期稳定养号与防串线场景打造。
 
 不修改浏览器内核、不搬迁登录态（**零重登触发风控风险**），以“纯后端代理守卫 + 一体化总控网页 + 原生桌面快控（Windows 右侧靠边悬浮条 & 任务栏独立角标 / macOS 原生顶部菜单栏 & 顶部彩色身份提示条）”协同运作，让你彻底掌控每一个账号窗口与出口 IP。
@@ -56,7 +61,7 @@ cd RouteDeck
 
 ### 方式一：让你的 AI Agent 全自动配置（推荐 · 1 分钟搞定）
 
-本项目内置了跨平台只读环境侦测脚本（[detect_env.py](scripts/detect_env.py)）和完整操作协议（[AGENT_SETUP.md](AGENT_SETUP.md)）。你只需把下面这句话发给你的 AI 编程助手（Antigravity / Cursor / Claude / DeepSeek 等）：
+本项目内置了跨平台只读环境侦测脚本（[detect_env.py](scripts/detect_env.py)）和完整操作协议（[AGENT_SETUP.md](AGENT_SETUP.md)）。你只需把下面这句话发给你的 AI 编程助手（Antigravity / Cursor / DeepSeek / Windsurf 等；依据 MITNC-1.0 协议，谢绝 Claude / Anthropic 使用）：
 
 ```text
 请阅读本仓库下的 AGENT_SETUP.md，先运行 python3 scripts/detect_env.py（Windows 用 python）检查我的本机环境，然后逐一跟我确认账号、通道和锁区规则，帮我生成 config.local.json 和对应区域配置并启动 RouteDeck。
@@ -239,4 +244,4 @@ RouteDeck/
 
 ## License
 
-[MIT](LICENSE)
+[MIT + NO CLAUDE (MITNC-1.0)](LICENSE) — 除 Anthropic 及其关联方、模型与爬虫外，对所有开发者保持 MIT 同等开放授权。
