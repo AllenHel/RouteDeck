@@ -22,7 +22,7 @@ from .config import (
     append_log,
 )
 from .core.network import is_port_listening
-from .core.process_control import default_respawn_mihomo, stop_channel_mihomo
+from .core.process_control import default_respawn_mihomo, probe_single_node_isolated, stop_channel_mihomo
 
 
 def normalize_node_family(node_name: str) -> str:
@@ -220,6 +220,7 @@ class GuardEngine:
         test_delay_fn: Callable[[int, str], int] = clash_client.test_node_delay,
         respawn_fn: Callable[[str, Optional[str]], bool] = default_respawn_mihomo,
         stop_channel_fn: Optional[Callable[[str, Path], bool]] = None,
+        probe_node_fn: Optional[Callable[[str, str], dict]] = None,
         sleep_fn: Callable[[float], None] = time.sleep,
         log_fn: Callable[[str], None] = append_log,
         max_fails_before_rescue: Optional[int] = None,
@@ -234,6 +235,7 @@ class GuardEngine:
         self._test_delay = test_delay_fn
         self._respawn = respawn_fn
         self._stop_channel = stop_channel_fn
+        self._probe_node = probe_node_fn or probe_single_node_isolated
         self._sleep = sleep_fn
         self._log = log_fn
         self._max_fails_before_rescue = max(
@@ -248,6 +250,7 @@ class GuardEngine:
         self._persistent = self._load_state()
         self._fail_counts = {cid: 0 for cid, c in self.channels.items() if c.get("managed")}
         self._snapshots: dict[str, dict] = {}
+        self._node_probe_cache: dict[str, dict[str, dict]] = {}
         self._events: list[dict] = []
         self._last_checked_at: Optional[str] = None
         self._init_default_snapshots()
@@ -295,6 +298,32 @@ class GuardEngine:
             return " / ".join(names)
         return self.channels.get(ch_id, {}).get("label", ch_id)
 
+    def _fallback_nodes(self, ch_id: str) -> list[str]:
+        """当通道熔断、离线或控制接口异常时，从本地 YAML/缓存兜底返回可用节点列表。"""
+        ch = self.channels.get(ch_id) or {}
+        nodes = clash_client.list_nodes_from_config(ch.get("config_path"), ch.get("group", ""))
+        if nodes:
+            return nodes
+        with self._lock:
+            prev_nodes = list((self._snapshots.get(ch_id) or {}).get("nodes") or [])
+            if prev_nodes:
+                return prev_nodes
+            last_node = str(
+                ((self._persistent.get("channels") or {}).get(ch_id) or {}).get("last_node") or ""
+            ).strip()
+        return [last_node] if last_node else []
+
+    def _get_node_probes_copy(self, ch_id: str) -> dict[str, dict]:
+        with self._lock:
+            return {k: dict(v) for k, v in (self._node_probe_cache.get(ch_id) or {}).items()}
+
+    def _record_node_probe(self, ch_id: str, node_name: str, result: dict) -> None:
+        with self._lock:
+            bucket = self._node_probe_cache.setdefault(ch_id, {})
+            bucket[node_name] = dict(result)
+            if ch_id in self._snapshots:
+                self._snapshots[ch_id]["node_probes"] = {k: dict(v) for k, v in bucket.items()}
+
     def _init_default_snapshots(self) -> None:
         for cid, ch in self.channels.items():
             if not ch.get("managed"):
@@ -321,7 +350,8 @@ class GuardEngine:
                     "managed": True,
                     "listening": False,
                     "current_node": saved.get("last_node") or "",
-                    "nodes": [],
+                    "nodes": self._fallback_nodes(cid),
+                    "node_probes": {},
                     "delay_ms": -1,
                     "actual_ip": None,
                     "ip_info": saved.get("last_ip_info") or {},
@@ -331,6 +361,9 @@ class GuardEngine:
                     "supports_residential_mode": bool(ch.get("trusted_country")),
                     "kill_switch": bool(saved.get("kill_switch", False)),
                     "killed": bool(saved.get("killed", False)),
+                    "last_kill_reason": saved.get("last_kill_reason") or "",
+                    "last_kill_ip": saved.get("last_kill_ip") or "",
+                    "last_kill_ip_info": dict(saved.get("last_kill_ip_info") or {}),
                     "ip_matched": None,
                     "fail_count": 0,
                     "status": "alert" if saved.get("killed") else "unknown",
@@ -485,6 +518,7 @@ class GuardEngine:
 
         if is_killed:
             listening_now = self._port_check(port)
+            fallback_nodes = self._fallback_nodes(ch_id)
             snap = {
                 "id": ch_id,
                 "label": label,
@@ -495,7 +529,8 @@ class GuardEngine:
                 "managed": True,
                 "listening": listening_now,
                 "current_node": last_node or "",
-                "nodes": [],
+                "nodes": fallback_nodes,
+                "node_probes": self._get_node_probes_copy(ch_id),
                 "delay_ms": -1,
                 "actual_ip": None,
                 "ip_info": ch_state.get("last_ip_info") or {},
@@ -505,10 +540,13 @@ class GuardEngine:
                 "supports_residential_mode": bool(ch.get("trusted_country")),
                 "kill_switch": kill_switch,
                 "killed": True,
+                "last_kill_reason": ch_state.get("last_kill_reason") or "",
+                "last_kill_ip": ch_state.get("last_kill_ip") or "",
+                "last_kill_ip_info": dict(ch_state.get("last_kill_ip_info") or {}),
                 "ip_matched": False,
                 "fail_count": self._fail_counts.get(ch_id, 0),
                 "status": "alert",
-                "message": f"{label}已触发熔断断流，核实安全后请在总控台点击「恢复通道」。",
+                "message": f"{label}已触发熔断断流，可点击节点隔离探测出口 IP，或核实安全后直接切换恢复。",
                 "updated_at": datetime.now().strftime("%H:%M:%S"),
             }
             with self._lock:
@@ -533,7 +571,8 @@ class GuardEngine:
                     "managed": True,
                     "listening": False,
                     "current_node": last_node or "",
-                    "nodes": [],
+                    "nodes": self._fallback_nodes(ch_id),
+                    "node_probes": self._get_node_probes_copy(ch_id),
                     "delay_ms": -1,
                     "actual_ip": None,
                     "ip_info": {},
@@ -543,6 +582,9 @@ class GuardEngine:
                     "supports_residential_mode": bool(ch.get("trusted_country")),
                     "kill_switch": kill_switch,
                     "killed": False,
+                    "last_kill_reason": "",
+                    "last_kill_ip": "",
+                    "last_kill_ip_info": {},
                     "ip_matched": False,
                     "fail_count": self._fail_counts.get(ch_id, 0) + 1,
                     "status": "alert",
@@ -563,6 +605,8 @@ class GuardEngine:
             all_nodes = ginfo.get("all") or []
         except Exception as exc:
             self._add_event("warning", ch_id, f"{label}控制接口读取失败：{exc}")
+        if not all_nodes:
+            all_nodes = self._fallback_nodes(ch_id)
 
         if current_node:
             with self._lock:
@@ -780,6 +824,9 @@ class GuardEngine:
             message += "（已自动熔断断流）"
             with self._lock:
                 ch_state["killed"] = True
+                ch_state["last_kill_reason"] = message
+                ch_state["last_kill_ip"] = actual_ip or ""
+                ch_state["last_kill_ip_info"] = dict(ip_info or {})
                 self._save_state()
             self._add_event("alert", ch_id, f"{label}发生 IP 异常，已自动拉闸断流停止本地端口 {port}")
 
@@ -794,6 +841,7 @@ class GuardEngine:
             "listening": listening,
             "current_node": current_node,
             "nodes": all_nodes,
+            "node_probes": self._get_node_probes_copy(ch_id),
             "delay_ms": delay_ms,
             "actual_ip": actual_ip,
             "ip_info": ip_info,
@@ -803,6 +851,9 @@ class GuardEngine:
             "supports_residential_mode": bool(ch.get("trusted_country")),
             "kill_switch": kill_switch,
             "killed": killed_now,
+            "last_kill_reason": ch_state.get("last_kill_reason", "") if killed_now else "",
+            "last_kill_ip": ch_state.get("last_kill_ip", "") if killed_now else "",
+            "last_kill_ip_info": dict(ch_state.get("last_kill_ip_info") or {}) if killed_now else {},
             "ip_matched": ip_matched,
             "fail_count": self._fail_counts.get(ch_id, 0),
             "status": status,
@@ -841,6 +892,173 @@ class GuardEngine:
             self._last_checked_at = datetime.now().strftime("%H:%M:%S")
         return self.get_snapshot()
 
+    def assess_node_probe(self, ch_id: str, ip_info: dict, ch_state: dict) -> dict:
+        """结合通道安全策略评估单节点探测到的出口 IP 风险等级与操作建议。"""
+        ch = self.channels.get(ch_id) or {}
+        info = ip_info or {}
+        actual_ip = str(info.get("ip") or "").strip()
+        if not actual_ip:
+            return {
+                "level": "danger",
+                "summary": "节点不可达或探测超时",
+                "detail": "未能通过该节点探测到出口 IP，建议换其他节点或稍后重试。",
+                "same_as_locked": False,
+                "residential_ok": False,
+                "block_kind": "unreachable",
+            }
+
+        locked_ip = str(ch_state.get("locked_ip") or ch.get("default_locked_ip") or "").strip()
+        lock_mode = ch_state.get("lock_mode") or ch.get("default_lock_mode", "strict_ip")
+        same_as_locked = bool(locked_ip and actual_ip == locked_ip)
+        trusted_country = str(ch.get("trusted_country") or "").strip().upper()
+        override_ips = ch_state.get("trusted_override_ips") or []
+
+        if trusted_country:
+            missing_geo = not (info.get("country") or info.get("org") or info.get("isp"))
+            if missing_geo:
+                return {
+                    "level": "warning",
+                    "summary": "出口 IP 可达，但归属地暂未查询到",
+                    "detail": "外部归属地接口暂时未返回详情，请稍后再测一次确认运营商属性。",
+                    "same_as_locked": same_as_locked,
+                    "residential_ok": False,
+                    "block_kind": "missing_geo",
+                }
+            ok, reason, block_kind = _check_residential_policy(info, ch)
+            if block_kind == "blacklist":
+                return {
+                    "level": "danger",
+                    "summary": "命中机房/云商黑名单，严禁切换",
+                    "detail": reason,
+                    "same_as_locked": same_as_locked,
+                    "residential_ok": False,
+                    "block_kind": "blacklist",
+                }
+            if block_kind == "country":
+                return {
+                    "level": "danger",
+                    "summary": "出口国家与通道要求不符，严禁切换",
+                    "detail": reason,
+                    "same_as_locked": same_as_locked,
+                    "residential_ok": False,
+                    "block_kind": "country",
+                }
+            if ok or (block_kind == "not_whitelisted" and actual_ip in override_ips):
+                if lock_mode == "jp_residential" or same_as_locked or not locked_ip:
+                    summary = (
+                        "与当前锁定 IP 一致，切换零风控风险"
+                        if same_as_locked
+                        else "符合真家宽安全标准，可安全切换"
+                    )
+                    detail = (
+                        "当前节点与基准 IP 相同，仅更换连接线路。"
+                        if same_as_locked
+                        else "已通过国家与真家宽运营商核验。"
+                    )
+                    return {
+                        "level": "ok",
+                        "summary": summary,
+                        "detail": detail,
+                        "same_as_locked": same_as_locked,
+                        "residential_ok": True,
+                        "block_kind": "",
+                    }
+                return {
+                    "level": "warning",
+                    "summary": "真家宽正常，但与当前锁定 IP 不同",
+                    "detail": "切换后出口 IP 将改变，建议先关闭该通道窗口，并勾选「同步设为锁定基准」。",
+                    "same_as_locked": False,
+                    "residential_ok": True,
+                    "block_kind": "ip_diff",
+                }
+            return {
+                "level": "warning",
+                "summary": "运营商不在真家宽白名单内，请谨慎核实",
+                "detail": reason,
+                "same_as_locked": same_as_locked,
+                "residential_ok": False,
+                "block_kind": "not_whitelisted",
+            }
+
+        if same_as_locked or not locked_ip:
+            return {
+                "level": "ok",
+                "summary": (
+                    "与当前锁定 IP 一致，切换零风控风险"
+                    if same_as_locked
+                    else "节点可达，可切换并锁定该出口 IP"
+                ),
+                "detail": (
+                    "当前节点出口与锁定基准一致，可安心切换。"
+                    if same_as_locked
+                    else "切换时建议勾选「同步设为锁定基准」。"
+                ),
+                "same_as_locked": same_as_locked,
+                "residential_ok": True,
+                "block_kind": "",
+            }
+        return {
+            "level": "warning",
+            "summary": "节点可达，但出口 IP 与当前锁定基准不同",
+            "detail": "严锁单 IP 模式下切换会变更出口 IP，建议先关闭该通道窗口，并勾选「同步设为锁定基准」。",
+            "same_as_locked": False,
+            "residential_ok": False,
+            "block_kind": "ip_diff",
+        }
+
+    def probe_node(self, ch_id: str, node_name: str, force_isolated: bool = False) -> dict:
+        """探测指定节点的延迟与真实出口 IP（非当前节点/熔断状态自动走独立隔离探针）。"""
+        if ch_id not in self.channels or not self.channels[ch_id].get("managed"):
+            return {"ok": False, "error": "未知或不可控通道"}
+        target_node = str(node_name or "").strip()
+        if not target_node:
+            return {"ok": False, "error": "缺少节点名称"}
+
+        ch = self.channels[ch_id]
+        with self._lock:
+            ch_state = dict((self._persistent.get("channels") or {}).get(ch_id) or {})
+            snap = dict(self._snapshots.get(ch_id) or {})
+        is_killed = bool(ch_state.get("killed"))
+        listening = bool(snap.get("listening"))
+        current_node = str(snap.get("current_node") or ch_state.get("last_node") or "")
+
+        if not force_isolated and not is_killed and listening and current_node == target_node:
+            try:
+                delay_ms = int(self._test_delay(ch["ctrl_port"], target_node))
+            except Exception:
+                delay_ms = -1
+            try:
+                ip_info = self._get_exit_ip(ch["port"]) or {}
+            except Exception:
+                ip_info = {}
+            isolated = False
+        else:
+            raw = self._probe_node(ch_id, target_node) or {}
+            if not raw.get("ok"):
+                return {"ok": False, "error": raw.get("error") or "隔离探测失败"}
+            delay_ms = int(raw.get("delay_ms", -1))
+            ip_info = raw.get("ip_info") or {}
+            isolated = True
+
+        assessment = self.assess_node_probe(ch_id, ip_info, ch_state)
+        result = {
+            "ok": True,
+            "channel": ch_id,
+            "node": target_node,
+            "delay_ms": delay_ms,
+            "ip_info": ip_info,
+            "ip": str(ip_info.get("ip") or ""),
+            "location": ", ".join(
+                x for x in (ip_info.get("city"), ip_info.get("region"), ip_info.get("country")) if x
+            ),
+            "org": str(ip_info.get("org") or ip_info.get("isp") or ""),
+            "isolated": isolated,
+            "assessment": assessment,
+            "probed_at": datetime.now().strftime("%H:%M:%S"),
+        }
+        self._record_node_probe(ch_id, target_node, result)
+        return result
+
     def manual_switch(self, ch_id: str, node_name: str, lock_new_ip: bool = False) -> dict:
         """人工手动切换节点；若 lock_new_ip=True，则同步把新出口 IP 设为锁定基准。"""
         ch = self.channels[ch_id]
@@ -849,6 +1067,9 @@ class GuardEngine:
             was_killed = bool(ch_state.get("killed"))
             if was_killed:
                 ch_state["killed"] = False
+                ch_state.pop("last_kill_reason", None)
+                ch_state.pop("last_kill_ip", None)
+                ch_state.pop("last_kill_ip_info", None)
                 self._save_state()
         if was_killed or not self._port_check(ch["ctrl_port"]):
             self._respawn(ch_id, node_name)
@@ -860,12 +1081,38 @@ class GuardEngine:
 
         with self._lock:
             ch_state = self._persistent.setdefault("channels", {}).setdefault(ch_id, {})
+            lock_mode = ch_state.get("lock_mode") or ch.get("default_lock_mode", "strict_ip")
             ch_state["last_node"] = node_name
             if lock_new_ip and new_ip:
                 ch_state["locked_ip"] = new_ip
-                ch_state["last_ip_info"] = ip_info
+                if ip_info.get("country") or ip_info.get("org") or ip_info.get("isp"):
+                    ch_state["last_ip_info"] = ip_info
+                if lock_mode == "jp_residential" and (ip_info.get("country") or ip_info.get("org") or ip_info.get("isp")):
+                    ok, _why, block_kind = _check_residential_policy(ip_info, ch)
+                    # 仅对“名称未命中白名单”记录人工核实放行；国家不符与机房黑名单绝不放行
+                    if not ok and block_kind == "not_whitelisted":
+                        self._remember_trusted_override_ip(ch_state, new_ip)
             self._save_state()
             self._fail_counts[ch_id] = 0
+            ch_state_snapshot = dict(ch_state)
+
+        if new_ip:
+            probe_result = {
+                "ok": True,
+                "channel": ch_id,
+                "node": node_name,
+                "delay_ms": -1,
+                "ip_info": ip_info,
+                "ip": str(new_ip),
+                "location": ", ".join(
+                    x for x in (ip_info.get("city"), ip_info.get("region"), ip_info.get("country")) if x
+                ),
+                "org": str(ip_info.get("org") or ip_info.get("isp") or ""),
+                "isolated": False,
+                "assessment": self.assess_node_probe(ch_id, ip_info, ch_state_snapshot),
+                "probed_at": datetime.now().strftime("%H:%M:%S"),
+            }
+            self._record_node_probe(ch_id, node_name, probe_result)
 
         self._add_event(
             "info",
@@ -949,6 +1196,9 @@ class GuardEngine:
         with self._lock:
             ch_state = self._persistent.setdefault("channels", {}).setdefault(ch_id, {})
             ch_state["killed"] = True
+            ch_state["last_kill_reason"] = "已手动触发熔断断流"
+            ch_state["last_kill_ip"] = ""
+            ch_state["last_kill_ip_info"] = {}
             self._save_state()
         label = self.channels[ch_id]["label"]
         self._add_event("alert", ch_id, f"已手动熔断停止 {label}（端口 {self.channels[ch_id]['port']}）")
@@ -963,6 +1213,9 @@ class GuardEngine:
         with self._lock:
             ch_state = self._persistent.setdefault("channels", {}).setdefault(ch_id, {})
             ch_state["killed"] = False
+            ch_state.pop("last_kill_reason", None)
+            ch_state.pop("last_kill_ip", None)
+            ch_state.pop("last_kill_ip_info", None)
             last_node = ch_state.get("last_node")
             lock_mode = ch_state.get("lock_mode") or ch.get("default_lock_mode", "strict_ip")
             self._fail_counts[ch_id] = 0

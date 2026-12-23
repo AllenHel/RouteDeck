@@ -187,6 +187,42 @@
   .delay.mid { color: #fcd34d; }
   .delay.bad { color: #fca5a5; }
   .delay.none { color: var(--muted); }
+  .killed-node-banner {
+    padding: 9px 12px; font-size: 12px; line-height: 1.5;
+    background: rgba(239, 68, 68, 0.14); color: #fecaca;
+    border-bottom: 1px solid rgba(239, 68, 68, 0.35);
+  }
+  .node-probe-chip {
+    font-size: 11px; padding: 1px 6px; border-radius: 5px;
+    white-space: nowrap; flex-shrink: 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+  .node-probe-chip.ok { background: var(--ok-bg); color: #86efac; }
+  .node-probe-chip.warning { background: rgba(245, 158, 11, 0.18); color: #fcd34d; }
+  .node-probe-chip.danger { background: rgba(239, 68, 68, 0.22); color: #fca5a5; }
+  .nd-meta-card {
+    background: rgba(15, 23, 42, 0.72); border: 1px solid var(--border);
+    border-radius: 10px; padding: 10px 12px; margin-bottom: 10px; font-size: 12.5px;
+  }
+  .nd-meta-name { font-weight: 700; font-size: 13.5px; word-break: break-all; margin-bottom: 6px; }
+  .nd-meta-tags { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .nd-probe-card {
+    background: rgba(11, 16, 27, 0.7); border: 1px solid var(--border);
+    border-radius: 10px; padding: 12px; margin-bottom: 10px; font-size: 12.5px;
+  }
+  .nd-assess-banner {
+    padding: 8px 10px; border-radius: 8px; margin-bottom: 10px; line-height: 1.5;
+    border: 1px solid var(--border); background: rgba(30, 41, 59, 0.65); color: #e2e8f0;
+  }
+  .nd-assess-banner.ok { background: rgba(34, 197, 94, 0.12); border-color: rgba(34, 197, 94, 0.35); color: #bbf7d0; }
+  .nd-assess-banner.warning { background: rgba(245, 158, 11, 0.12); border-color: rgba(245, 158, 11, 0.35); color: #fde68a; }
+  .nd-assess-banner.danger { background: rgba(239, 68, 68, 0.15); border-color: rgba(239, 68, 68, 0.42); color: #fecaca; }
+  .nd-kv-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 10px; }
+  .nd-kv-item .k { font-size: 11px; color: var(--muted); margin-bottom: 2px; }
+  .nd-kv-item .v { font-size: 12.5px; font-weight: 600; word-break: break-word; }
+  .nd-risk-warn {
+    padding: 8px 10px; border-radius: 8px; margin-bottom: 10px; font-size: 12px; line-height: 1.45;
+    background: rgba(239, 68, 68, 0.16); border: 1px solid rgba(239, 68, 68, 0.4); color: #fecaca;
+  }
 
   /* 底部体检与日志 */
   .bottom-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
@@ -710,7 +746,8 @@
         <ol>
           <li>先核对卡片上的<strong>出口 IP、地区与运营商</strong>，确认不是机房 / 云商 IP，且归属地区正确。</li>
           <li>如需切换至新 IP，建议先点击告警横幅或卡片上的<strong>「关闭本通道窗口」</strong>，避免同一登录态在几秒内切换出口 IP。</li>
-          <li>确认出口安全后，优先点击<strong>「认可当前 IP 并恢复」</strong>；若需临时绕过名称校验，也可先切至<strong>「严锁单 IP」</strong>，再点<strong>「恢复通道」</strong>，恢复后点<strong>「将当前 IP 设为锁定基准」</strong>。</li>
+          <li>若想先挑一个干净节点：<strong>无需先点恢复通道</strong>，直接点卡片里的任意节点 → 点<strong>「测延迟与真实出口 IP」</strong>（独立隔离探测，不影响当前窗口），确认安全后直接点<strong>「切换到此节点并恢复通道」</strong>一步搞定。</li>
+          <li>若确认当前出口 IP 安全想原地放行，可点击<strong>「认可当前 IP 并恢复」</strong>；若需临时绕过名称校验，也可先切至<strong>「严锁单 IP」</strong>再恢复并重新设为基准。</li>
         </ol>
       </div>
       <div class="guide-item">
@@ -782,18 +819,21 @@
   </div>
 </div>
 
-<!-- 手动切换节点确认框 -->
-<div id="switch-modal" class="modal-mask">
-  <div class="modal">
-    <h3>确认手动切换家宽节点</h3>
-    <p id="modal-desc"></p>
+<!-- 节点详情与安全体检弹窗（含独立隔离探 IP + 一步切换恢复） -->
+<div id="switch-modal" class="modal-mask" onclick="if(event.target===this)closeModal()">
+  <div class="modal" style="max-width:520px;">
+    <h3 id="node-detail-title">节点详情与安全体检</h3>
+    <div id="nd-meta-card" class="nd-meta-card"></div>
+    <div id="nd-probe-box" class="nd-probe-card"></div>
+    <div id="modal-risk-warn" class="nd-risk-warn" style="display:none;"></div>
     <label class="chk-label">
       <input type="checkbox" id="modal-lock-ip">
-      <span>如果新节点换了出口 IP，顺便把新 IP 设为锁定基准（取消勾选则保留旧锁定，方便仅临时测试）</span>
+      <span>同步将新出口 IP 设为锁定基准（取消勾选则保留旧锁定，方便仅临时测试）</span>
     </label>
     <div class="modal-actions">
-      <button onclick="closeModal()">取消</button>
-      <button class="primary" id="modal-confirm-btn" onclick="confirmSwitch()">确认切换</button>
+      <button type="button" id="modal-tag-btn" onclick="openTagFromDetail()" style="margin-right:auto;">编辑标注</button>
+      <button type="button" onclick="closeModal()">关闭</button>
+      <button type="button" class="primary" id="modal-confirm-btn" onclick="confirmSwitch()">确认切换</button>
     </div>
   </div>
 </div>
@@ -1114,6 +1154,7 @@
 <script>
 let state = null;
 let delaysCache = {};
+let nodeProbesCache = {};
 let pendingSwitch = null;
 let pendingNoteAcc = null;
 let histFilter = "all";
@@ -1390,19 +1431,46 @@ function render() {
     const org = info.org || "--";
     const loc = [info.city, info.region, info.country].filter(Boolean).join(", ") || "--";
     const dmap = delaysCache[cid] || {};
+    const pmap = Object.assign({}, nodeProbesCache[cid] || {}, c.node_probes || {});
+    nodeProbesCache[cid] = pmap;
+    const killedBanner = c.killed ? (() => {
+      const kParts = [];
+      if (c.last_kill_ip) {
+        const kOrg = (c.last_kill_ip_info && (c.last_kill_ip_info.org || c.last_kill_ip_info.isp)) || "";
+        kParts.push(kOrg ? `异常 IP：${c.last_kill_ip}（${kOrg}）` : `异常 IP：${c.last_kill_ip}`);
+      } else if (c.last_kill_reason) {
+        kParts.push(c.last_kill_reason);
+      }
+      const kMeta = kParts.length ? `（${kParts.join(" · ")}）` : "";
+      return `<div class="killed-node-banner">🛑 当前通道已熔断停流${esc(kMeta)}。可直接点击下方任意节点独立隔离探测出口 IP，确认安全后一键切换并恢复。</div>`;
+    })() : "";
     const nodesHtml = (c.nodes || []).map((n, nidx) => {
       const isCur = n === c.current_node;
       const tag = getNodeTag(c, n);
-      const ms = dmap[n];
+      const probe = pmap[n];
+      const ms = typeof dmap[n] === "number"
+        ? dmap[n]
+        : (probe && typeof probe.delay_ms === "number" && probe.delay_ms !== -1 ? probe.delay_ms : (probe && probe.delay_ms === -1 && probe.isolated ? -1 : undefined));
       const msTxt = typeof ms === "number" ? (ms > 0 ? `${ms} ms` : "超时") : "未测速";
+      let probeChip = "";
+      if (probe && probe.assessment) {
+        const plvl = probe.assessment.level || "warning";
+        const icon = plvl === "ok" ? "✅" : (plvl === "danger" ? "🚨" : "⚠️");
+        const chipTxt = probe.ip
+          ? `${icon} ${probe.ip}`
+          : (probe.assessment.block_kind === "unreachable" ? "🚨 不可达" : `${icon} 待核实`);
+        const pTitle = `${probe.assessment.summary || ""} · ${probe.location || "--"} · ${probe.org || "--"}（${probe.probed_at || ""}）`;
+        probeChip = `<span class="node-probe-chip ${esc(plvl)}" title="${esc(pTitle)}">${esc(chipTxt)}</span>`;
+      }
       return `
-        <div class="node-item ${isCur ? "active" : ""}" onclick="askSwitchByIndex('${esc(cid)}', ${nidx})">
+        <div class="node-item ${isCur ? "active" : ""}" onclick="openNodeDetailByIndex('${esc(cid)}', ${nidx})">
           <div class="node-name" title="${esc(tag ? `${n}（${tag.text}）` : n)}">
             ${isCur ? '<span class="tag-cur">当前</span>' : ''}
             ${tag ? `<span class="tag-node ${esc(tag.level)}">${esc(tag.text)}</span>` : ''}
             <span style="overflow:hidden;text-overflow:ellipsis;">${esc(n)}</span>
           </div>
           <div class="node-right">
+            ${probeChip}
             <span class="delay ${delayClass(ms)}">${esc(msTxt)}</span>
             <button type="button" class="node-tag-btn ${tag ? "has-tag" : ""}" title="${tag ? "编辑节点标注" : "添加节点标注"}" onclick="event.stopPropagation(); openNodeTagModalByIndex('${esc(cid)}', ${nidx})">标</button>
           </div>
@@ -1460,7 +1528,7 @@ function render() {
           </label>
           <span class="sub-meta">当前延迟：${c.delay_ms > 0 ? c.delay_ms + " ms" : "--"}</span>
         </div>
-        <div class="node-list">${nodesHtml}</div>
+        <div class="node-list">${killedBanner}${nodesHtml}</div>
       </div>
     `;
   }).join("");
@@ -1843,10 +1911,14 @@ async function setLockMode(chId, mode) {
   }
 }
 
-function askSwitchByIndex(chId, idx) {
+function openNodeDetailByIndex(chId, idx) {
   const ch = (state && state.channels && state.channels[chId]) || {};
   const nodeName = (ch.nodes || [])[idx];
-  if (nodeName) askSwitch(chId, nodeName);
+  if (nodeName) openNodeDetail(chId, nodeName);
+}
+
+function askSwitchByIndex(chId, idx) {
+  openNodeDetailByIndex(chId, idx);
 }
 
 let pendingNodeTag = null;
@@ -1899,6 +1971,9 @@ async function saveNodeTag(clearOnly = false) {
     closeNodeTagModal();
     showToast(text ? `已更新节点标注：${text}` : "已清除节点标注");
     await refresh();
+    if (pendingSwitch && pendingSwitch.chId === chId && pendingSwitch.nodeName === nodeName) {
+      renderNodeDetailModal();
+    }
   } catch (e) {
     showToast("保存标注失败：" + e.message);
   } finally {
@@ -1940,18 +2015,179 @@ async function toggleKillState(chId, shouldKill, acceptCurrentIp = false) {
   }
 }
 
-function askSwitch(chId, nodeName) {
+let probingKey = "";
+
+function _getNodeProbe(chId, nodeName) {
+  const ch = (state && state.channels && state.channels[chId]) || {};
+  return (nodeProbesCache[chId] && nodeProbesCache[chId][nodeName])
+    || (ch.node_probes && ch.node_probes[nodeName])
+    || null;
+}
+
+function openNodeDetail(chId, nodeName) {
   pendingSwitch = { chId, nodeName };
+  document.getElementById("modal-lock-ip").checked = true;
+  renderNodeDetailModal();
+  document.getElementById("switch-modal").classList.add("show");
+}
+
+function askSwitch(chId, nodeName) {
+  openNodeDetail(chId, nodeName);
+}
+
+function openTagFromDetail() {
+  if (!pendingSwitch) return;
+  const { chId, nodeName } = pendingSwitch;
+  openNodeTagModal(chId, nodeName);
+}
+
+function renderNodeDetailModal() {
+  if (!pendingSwitch) return;
+  const { chId, nodeName } = pendingSwitch;
   const chObj = (state && state.channels && state.channels[chId]) || {};
   const lbl = chObj.label || chId;
+  const isCur = nodeName === chObj.current_node;
+  const isKilled = Boolean(chObj.killed);
   const tag = getNodeTag(chObj, nodeName);
-  const warnTxt = tag && (tag.level === "warn" || tag.level === "bad")
-    ? `（注意：该节点标注为「${tag.text}」，不建议用于大模型长连接）`
+  const dmap = delaysCache[chId] || {};
+  const cachedMs = typeof dmap[nodeName] === "number" ? dmap[nodeName] : null;
+  const probe = _getNodeProbe(chId, nodeName);
+  const key = `${chId}::${nodeName}`;
+  const isProbing = probingKey === key;
+
+  document.getElementById("node-detail-title").textContent = isKilled
+    ? "节点详情与安全体检（通道已熔断）"
+    : "节点详情与安全体检";
+
+  const statusChips = [];
+  statusChips.push(`<span class="tag-node info">${esc(lbl)}（端口 ${esc(chObj.port || "--")}）</span>`);
+  if (isCur) statusChips.push('<span class="tag-cur">当前在用</span>');
+  if (isKilled) statusChips.push('<span class="tag-node bad">通道已熔断</span>');
+  if (tag) statusChips.push(`<span class="tag-node ${esc(tag.level)}">${esc(tag.text)}</span>`);
+  if (cachedMs !== null) {
+    statusChips.push(`<span class="delay ${delayClass(cachedMs)}">${cachedMs > 0 ? `${cachedMs} ms` : "测速超时"}</span>`);
+  }
+  const tagWarnHtml = tag && (tag.level === "warn" || tag.level === "bad")
+    ? `<div style="margin-top:6px;color:#fcd34d;font-size:11.5px;">⚠️ 该节点标注为「${esc(tag.text)}」，不建议用于大模型长连接。</div>`
     : "";
-  document.getElementById("modal-desc").textContent =
-    `即将把「${lbl}」切换到：「${nodeName}」。${warnTxt}`;
-  document.getElementById("modal-lock-ip").checked = true;
-  document.getElementById("switch-modal").classList.add("show");
+  document.getElementById("nd-meta-card").innerHTML = `
+    <div class="nd-meta-name">${esc(nodeName)}</div>
+    <div class="nd-meta-tags">${statusChips.join("")}</div>
+    ${tagWarnHtml}
+  `;
+
+  const probeBox = document.getElementById("nd-probe-box");
+  const btnText = isProbing
+    ? (isCur && !isKilled && chObj.listening ? "实时探测中..." : "独立隔离探测中（约 2~4 秒）...")
+    : (probe ? "重新探测出口 IP" : "🔍 测延迟与真实出口 IP");
+
+  let probeBody = "";
+  if (probe && probe.assessment) {
+    const a = probe.assessment;
+    const lvl = a.level || "warning";
+    const icon = lvl === "ok" ? "✅" : (lvl === "danger" ? "🚨" : "⚠️");
+    const delayTxt = probe.delay_ms > 0 ? `${probe.delay_ms} ms` : (probe.delay_ms === -1 ? "超时 / 未测出" : "--");
+    const modeTxt = probe.isolated ? "独立隔离探针（零干扰）" : "当前通道实时探测";
+    probeBody = `
+      <div class="nd-assess-banner ${esc(lvl)}">
+        <div style="font-weight:700;">${icon} ${esc(a.summary || "探测完成")}</div>
+        ${a.detail ? `<div style="font-size:11.5px;margin-top:2px;opacity:0.9;">${esc(a.detail)}</div>` : ""}
+      </div>
+      <div class="nd-kv-grid">
+        <div class="nd-kv-item"><div class="k">真实出口 IP</div><div class="v mono">${esc(probe.ip || "未获取到")}</div></div>
+        <div class="nd-kv-item"><div class="k">实测延迟</div><div class="v ${delayClass(probe.delay_ms)}">${esc(delayTxt)}</div></div>
+        <div class="nd-kv-item"><div class="k">归属地区</div><div class="v">${esc(probe.location || "--")}</div></div>
+        <div class="nd-kv-item"><div class="k">宽带运营商</div><div class="v">${esc(probe.org || "--")}</div></div>
+      </div>
+      <div style="font-size:11px;color:var(--muted);margin-bottom:10px;">探测方式：${esc(modeTxt)} · 检测时间：${esc(probe.probed_at || "--")}</div>
+    `;
+  } else if (isCur && !isKilled && chObj.listening && chObj.actual_ip) {
+    const info = chObj.ip_info || {};
+    const loc = [info.city, info.region, info.country].filter(Boolean).join(", ") || "--";
+    const org = info.org || info.isp || "--";
+    const dTxt = chObj.delay_ms > 0 ? `${chObj.delay_ms} ms` : "--";
+    probeBody = `
+      <div class="nd-assess-banner">
+        <div style="font-weight:600;">当前正在使用此节点（以下为最近巡检快照）</div>
+        <div style="font-size:11.5px;color:var(--muted);margin-top:2px;">点击下方按钮可重新实时核验延迟与出口归属。</div>
+      </div>
+      <div class="nd-kv-grid">
+        <div class="nd-kv-item"><div class="k">当前出口 IP</div><div class="v mono">${esc(chObj.actual_ip)}</div></div>
+        <div class="nd-kv-item"><div class="k">最近延迟</div><div class="v ${delayClass(chObj.delay_ms)}">${esc(dTxt)}</div></div>
+        <div class="nd-kv-item"><div class="k">归属地区</div><div class="v">${esc(loc)}</div></div>
+        <div class="nd-kv-item"><div class="k">宽带运营商</div><div class="v">${esc(org)}</div></div>
+      </div>
+    `;
+  } else {
+    probeBody = `
+      <div class="nd-assess-banner">
+        <div style="font-size:12px;line-height:1.5;">
+          点击下方按钮，将在<strong>独立临时端口</strong>安全测试该节点的延迟与真实出口 IP，
+          <strong>绝不中断或影响当前正在运行的账号窗口</strong>（通道熔断时也可直接测试）。
+        </div>
+      </div>
+    `;
+  }
+  probeBox.innerHTML = `
+    ${probeBody}
+    <button type="button" id="modal-probe-btn" onclick="probeNodeInModal()" ${isProbing ? "disabled" : ""} style="width:100%;">${esc(btnText)}</button>
+  `;
+
+  const riskEl = document.getElementById("modal-risk-warn");
+  const confirmBtn = document.getElementById("modal-confirm-btn");
+  const isDanger = Boolean(probe && probe.assessment && probe.assessment.level === "danger");
+  if (isDanger) {
+    riskEl.style.display = "block";
+    riskEl.textContent = `🚨 安全拦截警告：${probe.assessment.summary}（${probe.assessment.detail || "可能造成账号风控或无法连通"}）。强烈建议更换其他节点！`;
+    confirmBtn.className = "danger-btn";
+    confirmBtn.textContent = isKilled ? "仍强制切换并恢复（高风险）" : "仍强制切换（高风险）";
+  } else {
+    riskEl.style.display = "none";
+    riskEl.textContent = "";
+    confirmBtn.className = "primary";
+    if (isKilled) {
+      confirmBtn.textContent = "切换到此节点并恢复通道";
+    } else if (isCur) {
+      confirmBtn.textContent = "重新确认使用此节点";
+    } else {
+      confirmBtn.textContent = "确认切换到此节点";
+    }
+  }
+}
+
+async function probeNodeInModal() {
+  if (!pendingSwitch) return;
+  const { chId, nodeName } = pendingSwitch;
+  const key = `${chId}::${nodeName}`;
+  if (probingKey === key) return;
+  probingKey = key;
+  renderNodeDetailModal();
+  try {
+    const res = await fetchJson(`/api/channel/${encodeURIComponent(chId)}/probe-node`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: nodeName }),
+    });
+    if (!nodeProbesCache[chId]) nodeProbesCache[chId] = {};
+    nodeProbesCache[chId][nodeName] = res;
+    if (state && state.channels && state.channels[chId]) {
+      if (!state.channels[chId].node_probes) state.channels[chId].node_probes = {};
+      state.channels[chId].node_probes[nodeName] = res;
+    }
+    if (typeof res.delay_ms === "number" && res.delay_ms > 0) {
+      if (!delaysCache[chId]) delaysCache[chId] = {};
+      delaysCache[chId][nodeName] = res.delay_ms;
+    }
+    render();
+    showToast(`探测完成：${res.ip || "未获取到 IP"}（${(res.assessment && res.assessment.summary) || ""}）`);
+  } catch (e) {
+    showToast("探测失败：" + e.message);
+  } finally {
+    if (probingKey === key) probingKey = "";
+    if (pendingSwitch && pendingSwitch.chId === chId && pendingSwitch.nodeName === nodeName) {
+      renderNodeDetailModal();
+    }
+  }
 }
 
 function closeModal() {
@@ -1962,22 +2198,33 @@ function closeModal() {
 async function confirmSwitch() {
   if (!pendingSwitch) return;
   const { chId, nodeName } = pendingSwitch;
+  const chObj = (state && state.channels && state.channels[chId]) || {};
+  const wasKilled = Boolean(chObj.killed);
+  const probe = _getNodeProbe(chId, nodeName);
+  if (probe && probe.assessment && probe.assessment.level === "danger") {
+    if (!confirm(`警告：刚刚检测出该节点「${probe.assessment.summary}」。\n确定仍要强行切换吗？`)) return;
+  }
   const lockIp = document.getElementById("modal-lock-ip").checked;
   const btn = document.getElementById("modal-confirm-btn");
-  btn.disabled = true; btn.textContent = "切换中...";
+  const prevTxt = btn.textContent;
+  btn.disabled = true; btn.textContent = wasKilled ? "切换并恢复中..." : "切换中...";
   try {
-    const res = await fetchJson(`/api/channel/${chId}/switch`, {
+    const res = await fetchJson(`/api/channel/${encodeURIComponent(chId)}/switch`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ name: nodeName, lock_ip: lockIp }),
     });
     closeModal();
-    showToast(`已切换到新节点（当前出口 IP：${res.new_ip || "探测中"}）`);
+    showToast(
+      wasKilled
+        ? `已切换到新节点并恢复通道（当前出口 IP：${res.new_ip || "探测中"}）`
+        : `已切换到新节点（当前出口 IP：${res.new_ip || "探测中"}）`
+    );
     await refresh();
   } catch (e) {
     showToast("切换失败：" + e.message);
   } finally {
-    btn.disabled = false; btn.textContent = "确认切换";
+    btn.disabled = false; btn.textContent = prevTxt;
   }
 }
 

@@ -224,6 +224,77 @@ def reload_config(ctrl_port: int, config_path: Path) -> bool:
     return True
 
 
+_BUILTIN_POLICY_NAMES = frozenset({"DIRECT", "REJECT", "PASS", "COMPATIBLE"})
+
+
+def list_nodes_from_config(config_path: Path | str | None, group: str = "") -> list[str]:
+    """从通道本地 YAML 配置文件兜底读取可用节点列表（熔断/离线/接口异常时保持可见）。"""
+    if not config_path:
+        return []
+    path = Path(config_path)
+    if not path.exists():
+        return []
+    try:
+        cfg = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    except Exception:
+        return []
+    if not isinstance(cfg, dict):
+        return []
+
+    seen: set[str] = set()
+    result: list[str] = []
+
+    def _add(name: object) -> None:
+        s = str(name or "").strip()
+        if not s or s.upper() in _BUILTIN_POLICY_NAMES or s in seen:
+            return
+        seen.add(s)
+        result.append(s)
+
+    groups = cfg.get("proxy-groups") or []
+    target_group = None
+    if isinstance(groups, list) and groups:
+        if group:
+            for g in groups:
+                if isinstance(g, dict) and str(g.get("name") or "").strip() == group:
+                    target_group = g
+                    break
+        if target_group is None:
+            for g in groups:
+                if isinstance(g, dict):
+                    target_group = g
+                    break
+    if isinstance(target_group, dict):
+        for n in target_group.get("proxies") or []:
+            _add(n)
+
+    if not result:
+        for p in cfg.get("proxies") or []:
+            if isinstance(p, dict) and p.get("name"):
+                _add(p.get("name"))
+    return result
+
+
+def find_proxy_in_config(config_path: Path | str | None, node_name: str) -> dict | None:
+    """从通道本地 YAML 配置文件中按精确名称提取单个节点定义拷贝。"""
+    target = str(node_name or "").strip()
+    if not config_path or not target:
+        return None
+    path = Path(config_path)
+    if not path.exists():
+        return None
+    try:
+        cfg = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    except Exception:
+        return None
+    if not isinstance(cfg, dict):
+        return None
+    for p in cfg.get("proxies") or []:
+        if isinstance(p, dict) and str(p.get("name") or "").strip() == target:
+            return dict(p)
+    return None
+
+
 def _parse_exit_ip_payload(source: str, data: dict) -> dict | None:
     """统一解析多源出口 IP / 归属地 JSON 载荷（优先提取真实宽带运营商 isp）。"""
     if not isinstance(data, dict):

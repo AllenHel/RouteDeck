@@ -478,6 +478,15 @@ class TestMacMenubarAndScripts(unittest.TestCase):
         self.assertIn("熔断与频繁断网处理指南", html_src)
         self.assertIn("切勿在熔断状态下反复直接点「恢复通道」", html_src)
         self.assertIn("漂移自动拉闸", html_src)
+        self.assertIn("openNodeDetailByIndex", html_src)
+        self.assertIn("probeNodeInModal", html_src)
+        self.assertIn("/probe-node", html_src)
+        self.assertIn("killed-node-banner", html_src)
+        self.assertIn("切换到此节点并恢复通道", html_src)
+
+        server_src = (ROOT / "src" / "server.py").read_text(encoding="utf-8")
+        self.assertIn('endswith("/probe-node")', server_src)
+        self.assertIn("list_nodes_from_config", server_src)
 
 
 if __name__ == "__main__":

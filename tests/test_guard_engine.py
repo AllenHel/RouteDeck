@@ -19,7 +19,9 @@ from src.clash_client import (
     ensure_mihomo_config_file_stability,
     ensure_mihomo_stability_options,
     filter_subscription_proxies,
+    find_proxy_in_config,
     get_exit_ip_info,
+    list_nodes_from_config,
     switch_node,
     sync_from_clash_verge,
 )
@@ -1022,6 +1024,212 @@ class TestGeoFallbackResumeAndTimers(unittest.TestCase):
             deleted = eng2.delete_account_timer("acc_demo_us", tid)
             self.assertTrue(deleted["ok"])
             self.assertNotIn("acc_demo_us", deleted["account_timers"])
+
+    def test_list_nodes_and_find_proxy_from_config(self):
+        with tempfile.TemporaryDirectory() as td:
+            cfg_path = Path(td) / "config.yaml"
+            cfg_data = {
+                "proxies": [
+                    {"name": "示例节点A", "type": "ss", "server": "example.invalid", "port": 443},
+                    {"name": "示例节点B", "type": "ss", "server": "example2.invalid", "port": 443},
+                ],
+                "proxy-groups": [
+                    {"name": "JP", "type": "select", "proxies": ["示例节点A", "DIRECT", "示例节点B", "示例节点A"]},
+                ],
+            }
+            cfg_path.write_text(yaml.safe_dump(cfg_data, allow_unicode=True, sort_keys=False), encoding="utf-8")
+
+            self.assertEqual(list_nodes_from_config(cfg_path, "JP"), ["示例节点A", "示例节点B"])
+            self.assertEqual(list_nodes_from_config(cfg_path, "MISSING"), ["示例节点A", "示例节点B"])
+            self.assertEqual(list_nodes_from_config(Path(td) / "none.yaml", "JP"), [])
+
+            p = find_proxy_in_config(cfg_path, "示例节点B")
+            self.assertIsNotNone(p)
+            self.assertEqual(p["name"], "示例节点B")
+            self.assertEqual(p["port"], 443)
+            self.assertIsNone(find_proxy_in_config(cfg_path, "不存在的节点"))
+
+    def test_killed_and_offline_channel_keeps_nodes_from_config(self):
+        listening = [True]
+        ip_ref = [{"ip": "203.0.113.10", "country": "JP", "org": "AS2518 BIGLOBE Inc."}]
+        group_fails = [False]
+        with tempfile.TemporaryDirectory() as td:
+            cfg_path = Path(td) / "config.yaml"
+            cfg_path.write_text(
+                yaml.safe_dump(
+                    {
+                        "proxies": [
+                            {"name": "node1", "type": "ss", "server": "a.invalid", "port": 443},
+                            {"name": "node2", "type": "ss", "server": "b.invalid", "port": 443},
+                        ],
+                        "proxy-groups": [{"name": "JP", "type": "select", "proxies": ["node1", "node2"]}],
+                    },
+                    allow_unicode=True,
+                    sort_keys=False,
+                ),
+                encoding="utf-8",
+            )
+            ch_cfg = self._jp_cfg()
+            ch_cfg["jp"]["config_path"] = cfg_path
+            ch_cfg["jp"]["default_lock_mode"] = "strict_ip"
+            state_path = Path(td) / "state.json"
+
+            def _fake_group(_c, _g):
+                if group_fails[0]:
+                    raise RuntimeError("ctrl down")
+                return {"current": "node1", "all": ["node1", "node2"]}
+
+            eng = GuardEngine(
+                state_file=state_path,
+                channels=ch_cfg,
+                accounts=[{"id": "acc_jp", "name": "JP", "channel": "jp", "kind": "chrome"}],
+                port_check_fn=lambda _p: listening[0],
+                get_group_fn=_fake_group,
+                switch_node_fn=lambda _c, _g, _n: {},
+                get_exit_ip_fn=lambda _p: ip_ref[0],
+                test_delay_fn=lambda _c, _n: 120,
+                respawn_fn=lambda _cid, _n: listening.__setitem__(0, True) or True,
+                stop_channel_fn=lambda _cid, _p: listening.__setitem__(0, False) or True,
+                sleep_fn=lambda _s: None,
+                log_fn=lambda _m: None,
+            )
+            eng.set_kill_switch("jp", True)
+            self.assertEqual(eng.check_channel("jp")["nodes"], ["node1", "node2"])
+
+            # 控制接口异常时也应从配置兜底保留节点列表
+            group_fails[0] = True
+            self.assertEqual(eng.check_channel("jp")["nodes"], ["node1", "node2"])
+            group_fails[0] = False
+
+            # 自动熔断触发后节点列表依然可见，且记录异常 IP 与原因
+            ip_ref[0] = {"ip": "203.0.113.77", "country": "JP", "org": "AS2518 BIGLOBE Inc."}
+            killed_snap = eng.check_channel("jp")
+            self.assertTrue(killed_snap["killed"])
+            self.assertEqual(killed_snap["nodes"], ["node1", "node2"])
+            self.assertEqual(killed_snap["last_kill_ip"], "203.0.113.77")
+            self.assertIn("已自动熔断断流", killed_snap["last_kill_reason"])
+
+            # 再次巡检熔断通道与重启加载 state.json 后仍保留节点列表与熔断原因
+            self.assertEqual(eng.check_channel("jp")["nodes"], ["node1", "node2"])
+            eng2 = GuardEngine(
+                state_file=state_path,
+                channels=ch_cfg,
+                accounts=[{"id": "acc_jp", "name": "JP", "channel": "jp", "kind": "chrome"}],
+                log_fn=lambda _m: None,
+            )
+            init_snap = eng2.get_snapshot()["channels"]["jp"]
+            self.assertTrue(init_snap["killed"])
+            self.assertEqual(init_snap["nodes"], ["node1", "node2"])
+            self.assertEqual(init_snap["last_kill_ip"], "203.0.113.77")
+
+    def test_probe_node_isolated_and_safety_assessment(self):
+        probe_calls: list[tuple[str, str]] = []
+        probe_resp = [{
+            "ok": True,
+            "node": "cand_ok",
+            "delay_ms": 188,
+            "ip_info": {"ip": "203.0.113.20", "city": "Tokyo", "country": "JP", "org": "AS2518 BIGLOBE Inc."},
+            "isolated": True,
+        }]
+        with tempfile.TemporaryDirectory() as td:
+            ch_cfg = self._jp_cfg()
+            eng = GuardEngine(
+                state_file=Path(td) / "state.json",
+                channels=ch_cfg,
+                accounts=[{"id": "acc_jp", "name": "JP", "channel": "jp", "kind": "chrome"}],
+                port_check_fn=lambda _p: True,
+                get_group_fn=lambda _c, _g: {"current": "cur_node", "all": ["cur_node", "cand_ok"]},
+                switch_node_fn=lambda _c, _g, _n: {},
+                get_exit_ip_fn=lambda _p: {"ip": "203.0.113.10", "city": "Osaka", "country": "JP", "org": "AS4713 NTT"},
+                test_delay_fn=lambda _c, _n: 99,
+                probe_node_fn=lambda cid, n: probe_calls.append((cid, n)) or dict(probe_resp[0]),
+                sleep_fn=lambda _s: None,
+                log_fn=lambda _m: None,
+            )
+            eng.check_channel("jp")
+
+            # 在线探测当前节点 -> 走快速当前通道路径（不启动隔离探针）
+            cur_res = eng.probe_node("jp", "cur_node")
+            self.assertTrue(cur_res["ok"])
+            self.assertFalse(cur_res["isolated"])
+            self.assertEqual(cur_res["assessment"]["level"], "ok")
+            self.assertEqual(probe_calls, [])
+
+            # 探测候选节点 -> 走独立隔离探针（不影响主通道）
+            cand_res = eng.probe_node("jp", "cand_ok")
+            self.assertTrue(cand_res["ok"])
+            self.assertTrue(cand_res["isolated"])
+            self.assertEqual(probe_calls, [("jp", "cand_ok")])
+            self.assertEqual(cand_res["assessment"]["level"], "ok")
+            self.assertIn("cand_ok", eng.get_snapshot()["channels"]["jp"]["node_probes"])
+
+            # 命中机房黑名单 -> danger
+            probe_resp[0] = {
+                "ok": True,
+                "delay_ms": 80,
+                "ip_info": {"ip": "203.0.113.99", "country": "JP", "org": "AS16509 Amazon AWS"},
+                "isolated": True,
+            }
+            dc_res = eng.probe_node("jp", "cand_dc")
+            self.assertEqual(dc_res["assessment"]["level"], "danger")
+            self.assertEqual(dc_res["assessment"]["block_kind"], "blacklist")
+
+            # 国家不符 -> danger
+            probe_resp[0] = {
+                "ok": True,
+                "delay_ms": 150,
+                "ip_info": {"ip": "198.51.100.5", "country": "US", "org": "AS5650 Verizon Business"},
+                "isolated": True,
+            }
+            country_res = eng.probe_node("jp", "cand_us")
+            self.assertEqual(country_res["assessment"]["level"], "danger")
+            self.assertEqual(country_res["assessment"]["block_kind"], "country")
+
+            # 严锁单 IP 模式下真家宽但不同 IP -> warning
+            eng.set_lock_mode("jp", "strict_ip")
+            probe_resp[0] = {
+                "ok": True,
+                "delay_ms": 140,
+                "ip_info": {"ip": "203.0.113.30", "country": "JP", "org": "AS2518 BIGLOBE Inc."},
+                "isolated": True,
+            }
+            diff_res = eng.probe_node("jp", "cand_diff")
+            self.assertEqual(diff_res["assessment"]["level"], "warning")
+            self.assertEqual(diff_res["assessment"]["block_kind"], "ip_diff")
+
+    def test_manual_switch_from_killed_recovers_and_clears_kill_reason(self):
+        listening = [True]
+        ip_ref = [{"ip": "203.0.113.10", "country": "JP", "org": "AS2518 BIGLOBE Inc."}]
+        with tempfile.TemporaryDirectory() as td:
+            eng = GuardEngine(
+                state_file=Path(td) / "state.json",
+                channels=self._jp_cfg(),
+                accounts=[{"id": "acc_jp", "name": "JP", "channel": "jp", "kind": "chrome"}],
+                port_check_fn=lambda _p: listening[0],
+                get_group_fn=lambda _c, _g: {"current": "node1", "all": ["node1", "node2"]},
+                switch_node_fn=lambda _c, _g, _n: {},
+                get_exit_ip_fn=lambda _p: ip_ref[0],
+                test_delay_fn=lambda _c, _n: 150,
+                respawn_fn=lambda _cid, _n: listening.__setitem__(0, True) or True,
+                stop_channel_fn=lambda _cid, _p: listening.__setitem__(0, False) or True,
+                sleep_fn=lambda _s: None,
+                log_fn=lambda _m: None,
+            )
+            eng.set_kill_switch("jp", True)
+            self.assertEqual(eng.check_channel("jp")["status"], "ok")
+
+            # 冷门日本宽带名触发自动熔断
+            ip_ref[0] = {"ip": "203.0.113.55", "country": "JP", "org": "AS64555 Small Regional ISP"}
+            self.assertTrue(eng.check_channel("jp")["killed"])
+
+            # 在熔断状态下直接切换到目标节点并锁定 -> 一步恢复且清除熔断原因，复查不秒掐
+            sw = eng.manual_switch("jp", "node2", lock_new_ip=True)
+            self.assertTrue(sw["ok"])
+            self.assertFalse(sw["snapshot"]["killed"])
+            self.assertEqual(sw["snapshot"]["status"], "ok")
+            self.assertEqual(sw["snapshot"]["locked_ip"], "203.0.113.55")
+            self.assertEqual(sw["snapshot"]["last_kill_reason"], "")
+            self.assertEqual(eng.check_channel("jp")["status"], "ok")
 
 
 if __name__ == "__main__":

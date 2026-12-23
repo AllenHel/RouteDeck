@@ -167,8 +167,15 @@ def make_handler(engine: GuardEngine):
                     if ch_id not in CHANNELS or not CHANNELS[ch_id].get("managed"):
                         return self._send_json({"error": "未知或不可控通道"}, 404)
                     ch = CHANNELS[ch_id]
-                    info = clash_client.get_group_info(ch["ctrl_port"], ch["group"])
-                    self._send_json({"ok": True, **info})
+                    try:
+                        info = clash_client.get_group_info(ch["ctrl_port"], ch["group"])
+                        if info.get("all"):
+                            return self._send_json({"ok": True, **info})
+                    except Exception:
+                        pass
+                    fallback = clash_client.list_nodes_from_config(ch.get("config_path"), ch.get("group", ""))
+                    cur = ((engine.get_snapshot().get("channels") or {}).get(ch_id) or {}).get("current_node") or ""
+                    self._send_json({"ok": True, "current": cur, "all": fallback, "from_config": True})
                 else:
                     self._send_json({"error": "接口不存在"}, 404)
             except Exception as exc:
@@ -244,8 +251,19 @@ def make_handler(engine: GuardEngine):
                         ch["ctrl_port"], ch["group"], delay_url=ch.get("delay_test_url")
                     )
                     self._send_json({"ok": True, "delays": delays})
+                elif path.startswith("/api/channel/") and path.endswith("/probe-node"):
+                    ch_id = urllib.parse.unquote(path.split("/")[3])
+                    if ch_id not in CHANNELS or not CHANNELS[ch_id].get("managed"):
+                        return self._send_json({"ok": False, "error": "未知或不可控通道"}, 404)
+                    body = self._read_body()
+                    node_name = str(body.get("name") or "").strip()
+                    force_iso = bool(body.get("force_isolated", False))
+                    if not node_name:
+                        return self._send_json({"ok": False, "error": "缺少节点名称"}, 400)
+                    res = engine.probe_node(ch_id, node_name, force_isolated=force_iso)
+                    self._send_json(res, 200 if res.get("ok") else 400)
                 elif path.startswith("/api/channel/") and path.endswith("/switch"):
-                    ch_id = path.split("/")[3]
+                    ch_id = urllib.parse.unquote(path.split("/")[3])
                     if ch_id not in CHANNELS or not CHANNELS[ch_id].get("managed"):
                         return self._send_json({"error": "未知通道"}, 404)
                     body = self._read_body()
@@ -267,13 +285,13 @@ def make_handler(engine: GuardEngine):
                     )
                     self._send_json(res, 200 if res.get("ok") else 400)
                 elif path.startswith("/api/channel/") and path.endswith("/lock-ip"):
-                    ch_id = path.split("/")[3]
+                    ch_id = urllib.parse.unquote(path.split("/")[3])
                     if ch_id not in CHANNELS or not CHANNELS[ch_id].get("managed"):
                         return self._send_json({"error": "未知通道"}, 404)
                     res = engine.lock_current_ip(ch_id)
                     self._send_json(res, 200 if res.get("ok") else 400)
                 elif path.startswith("/api/channel/") and path.endswith("/lock-mode"):
-                    ch_id = path.split("/")[3]
+                    ch_id = urllib.parse.unquote(path.split("/")[3])
                     if ch_id not in CHANNELS or not CHANNELS[ch_id].get("managed"):
                         return self._send_json({"error": "未知通道"}, 404)
                     body = self._read_body()
