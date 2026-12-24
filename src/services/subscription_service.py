@@ -8,7 +8,9 @@ import urllib.request
 import yaml
 
 from .. import clash_client, config
+from ..core import ai_probe
 from ..core.network import _validate_port
+from ..core.process_control import probe_proxy_def_isolated, test_proxy_defs_delay_isolated
 from .config_store import (
     _MGR_LOCK,
     _load_editable_raw_config,
@@ -63,8 +65,11 @@ def _resolve_profile_path(clash_dir: Path, profile_file: Optional[str]) -> tuple
     return sub_path, target_file, None
 
 
+_NON_SUBSCRIPTION_TYPES = frozenset({"merge", "script", "rules", "proxies", "groups"})
+
+
 def list_clash_subscriptions(clash_dir: Optional[Path] = None) -> dict:
-    """列出本机 Clash Verge 订阅配置清单（仅返回名称、文件名与节点数，绝不泄密）。"""
+    """列出本机 Clash Verge 订阅配置清单（过滤内部 merge/script/rules/proxies/groups/.js 辅助文件）。"""
     cdir = clash_dir or config.CLASH_VERGE_DIR
     profiles_yaml = cdir / "profiles.yaml"
     if not profiles_yaml.exists():
@@ -79,8 +84,11 @@ def list_clash_subscriptions(clash_dir: Optional[Path] = None) -> dict:
     for it in meta.get("items") or []:
         if not isinstance(it, dict):
             continue
+        item_type = str(it.get("type") or "").strip().lower()
+        if item_type in _NON_SUBSCRIPTION_TYPES:
+            continue
         fname = str(it.get("file") or "").strip()
-        if not fname:
+        if not fname or Path(fname).suffix.lower() == ".js":
             continue
         pfile = cdir / "profiles" / Path(fname).name
         if not pfile.is_file():
@@ -88,12 +96,16 @@ def list_clash_subscriptions(clash_dir: Optional[Path] = None) -> dict:
         proxy_count = 0
         try:
             pdata = yaml.safe_load(pfile.read_text(encoding="utf-8")) or {}
-            proxy_count = len(pdata.get("proxies") or [])
+            if isinstance(pdata, dict):
+                proxy_count = len(pdata.get("proxies") or [])
         except Exception:
             proxy_count = 0
+        item_name = str(it.get("name") or "").strip()
+        if proxy_count == 0 and not item_name:
+            continue
         subs.append({
             "uid": str(it.get("uid") or ""),
-            "name": str(it.get("name") or fname),
+            "name": item_name or fname,
             "file": Path(fname).name,
             "proxy_count": proxy_count,
             "is_current": it.get("uid") == cur_uid,
@@ -556,3 +568,104 @@ def _pick_proxies_by_names(
     wanted = {str(n) for n in selected_names if str(n)}
     picked = [p for p in proxies if str(p.get("name") or "") in wanted]
     return picked, resolved_ref, None
+
+
+def probe_subscription_proxy(
+    sub_ref: str,
+    node_name: str,
+    include_ai: bool = True,
+    clash_dir: Optional[Path] = None,
+    runtime_dir: Optional[Path] = None,
+    probe_fn: Optional[Callable[..., dict]] = None,
+) -> dict:
+    """在独立临时端口体检订阅库中的指定候选节点（先测纯净度与 AI 解锁再决定是否加入通道）。"""
+    target_node = str(node_name or "").strip()
+    if not target_node:
+        return {"ok": False, "error": "缺少节点名称"}
+    proxies, resolved_ref, err = _load_proxies_by_sub_ref(
+        sub_ref, clash_dir=clash_dir, runtime_dir=runtime_dir
+    )
+    if err:
+        return {"ok": False, "error": err}
+    proxy_def = next((p for p in proxies if str(p.get("name") or "").strip() == target_node), None)
+    if not proxy_def:
+        return {"ok": False, "error": f"在订阅中未找到节点：{target_node}"}
+
+    runner = probe_fn or probe_proxy_def_isolated
+    try:
+        raw = runner(proxy_def, delay_url=config.DELAY_TEST_URL, include_ai=include_ai) or {}
+    except TypeError:
+        raw = runner(proxy_def) or {}
+    if not raw.get("ok"):
+        return {"ok": False, "error": raw.get("error") or "候选节点隔离体检失败"}
+
+    ip_info = raw.get("ip_info") or {}
+    delay_ms = int(raw.get("delay_ms", -1))
+    ai_res = raw.get("ai_probe")
+    if include_ai and not ai_res:
+        ai_res = ai_probe.make_unreachable_ai_probe(ip_info=ip_info)
+
+    return {
+        "ok": True,
+        "sub_ref": resolved_ref,
+        "node": target_node,
+        "delay_ms": delay_ms,
+        "ip_info": ip_info,
+        "ip": str(ip_info.get("ip") or ""),
+        "location": ", ".join(
+            x for x in (ip_info.get("city"), ip_info.get("region"), ip_info.get("country")) if x
+        ),
+        "org": str(ip_info.get("org") or ip_info.get("isp") or ""),
+        "isolated": True,
+        "ai_probe": ai_res,
+        "probed_at": _now_str().split(" ")[-1],
+    }
+
+
+def test_subscription_proxies_delay(
+    sub_ref: str,
+    node_names: Optional[list[str]] = None,
+    limit: int = 80,
+    clash_dir: Optional[Path] = None,
+    runtime_dir: Optional[Path] = None,
+    delay_fn: Optional[Callable[..., dict]] = None,
+) -> dict:
+    """使用单次独立临时内核批量并发测试订阅候选节点的延迟与连通性。"""
+    proxies, resolved_ref, err = _load_proxies_by_sub_ref(
+        sub_ref, clash_dir=clash_dir, runtime_dir=runtime_dir
+    )
+    if err:
+        return {"ok": False, "error": err}
+
+    max_n = max(1, int(limit))
+    if node_names:
+        by_name = {str(p.get("name") or "").strip(): p for p in proxies if p.get("name")}
+        picked: list[dict] = []
+        seen: set[str] = set()
+        for nm in node_names:
+            s = str(nm or "").strip()
+            if s and s not in seen and s in by_name:
+                seen.add(s)
+                picked.append(by_name[s])
+                if len(picked) >= max_n:
+                    break
+    else:
+        picked = [p for p in proxies if p.get("name")][:max_n]
+
+    if not picked:
+        return {"ok": False, "error": "没有可测速的候选节点"}
+
+    runner = delay_fn or test_proxy_defs_delay_isolated
+    try:
+        raw = runner(picked, delay_url=config.DELAY_TEST_URL) or {}
+    except TypeError:
+        raw = runner(picked) or {}
+    if not raw.get("ok"):
+        return {"ok": False, "error": raw.get("error") or "批量测速失败"}
+
+    return {
+        "ok": True,
+        "sub_ref": resolved_ref,
+        "delays": dict(raw.get("delays") or {}),
+        "tested": len(picked),
+    }

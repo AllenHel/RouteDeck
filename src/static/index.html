@@ -140,6 +140,7 @@
 
   /* 双通道控制 */
   .channels-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(460px, 1fr)); gap: 16px; }
+  .ch-top-area { display: flex; flex-direction: column; gap: 10px; }
   .ch-header { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
   .ch-title { font-size: 17px; font-weight: 700; }
   .ip-box {
@@ -223,6 +224,46 @@
     padding: 8px 10px; border-radius: 8px; margin-bottom: 10px; font-size: 12px; line-height: 1.45;
     background: rgba(239, 68, 68, 0.16); border: 1px solid rgba(239, 68, 68, 0.4); color: #fecaca;
   }
+  .ai-badge-chip {
+    font-size: 10.5px; padding: 1px 5px; border-radius: 5px; white-space: nowrap; flex-shrink: 0; font-weight: 600;
+  }
+  .ai-badge-chip.ok { background: var(--ok-bg); color: #86efac; }
+  .ai-badge-chip.warn { background: rgba(245, 158, 11, 0.18); color: #fcd34d; }
+  .ai-badge-chip.bad { background: rgba(239, 68, 68, 0.2); color: #fca5a5; }
+  .batch-probe-bar {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 7px 10px; border-radius: 8px; font-size: 12px;
+    background: rgba(14, 116, 144, 0.16); border: 1px solid rgba(56, 189, 248, 0.4); color: #bae6fd;
+  }
+  .batch-probe-bar .bp-txt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ai-report-wrap { margin-top: 8px; margin-bottom: 10px; }
+  .ai-purity-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 7px 10px; border-radius: 8px; margin-bottom: 8px; font-size: 12px;
+    background: rgba(15, 23, 42, 0.72); border: 1px solid var(--border);
+  }
+  .ai-svc-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; margin-bottom: 8px; }
+  .ai-svc-card {
+    padding: 7px 9px; border-radius: 8px; border: 1px solid var(--border);
+    background: rgba(15, 23, 42, 0.65); font-size: 11.5px; line-height: 1.4;
+  }
+  .ai-svc-card.ok { border-color: rgba(34, 197, 94, 0.35); background: rgba(34, 197, 94, 0.08); }
+  .ai-svc-card.warn, .ai-svc-card.challenge { border-color: rgba(245, 158, 11, 0.38); background: rgba(245, 158, 11, 0.08); }
+  .ai-svc-card.bad, .ai-svc-card.blocked, .ai-svc-card.error { border-color: rgba(239, 68, 68, 0.35); background: rgba(239, 68, 68, 0.08); }
+  .ai-svc-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-weight: 700; margin-bottom: 2px; }
+  .ai-svc-sub { font-size: 11px; color: var(--muted); }
+  .ai-suggest-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 7px 10px; border-radius: 8px; font-size: 12px;
+    background: rgba(30, 41, 59, 0.55); border: 1px dashed rgba(148, 163, 184, 0.3);
+  }
+  .sub-probe-right { display: flex; align-items: center; gap: 5px; flex-shrink: 0; }
+  .sub-probe-btn {
+    padding: 2px 7px; font-size: 11px; border-radius: 5px;
+    border: 1px solid rgba(56, 189, 248, 0.4); background: rgba(14, 116, 144, 0.16);
+    color: #bae6fd; cursor: pointer;
+  }
+  .sub-probe-btn:hover { border-color: var(--blue); color: #fff; }
 
   /* 底部体检与日志 */
   .bottom-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
@@ -602,10 +643,29 @@
         <div class="ch-tools" style="justify-content:space-between;margin-bottom:4px;">
           <span class="sub-meta" id="clash-pick-meta">请选择上方订阅加载节点</span>
           <div class="card-acts">
+            <button class="mini-btn" id="clash-delay-btn" onclick="testSubProxiesDelay(this)">⚡ 测速(当前列表)</button>
+            <button class="mini-btn warn-btn" id="clash-batch-sub-btn" onclick="startSubPickedBatchProbe()" title="推荐单个点测；批量体检已勾选节点采用温和串行间隔防限流">🔍 批量体检已勾选(慎用)</button>
             <button class="mini-btn" onclick="selectAllSubNodes(true)">全选当前</button>
             <button class="mini-btn" onclick="invertSubNodes()">反选</button>
             <button class="mini-btn" onclick="selectAllSubNodes(false)">清空</button>
           </div>
+        </div>
+        <div class="ch-tools" style="justify-content:space-between;margin-bottom:6px;font-size:12px;">
+          <div style="display:flex;align-items:center;gap:12px;color:var(--muted);">
+            <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;">
+              <input type="checkbox" id="clash-only-alive" onchange="filterAndRenderSubProxies(false)">
+              仅看可用
+            </label>
+            <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;">
+              <input type="checkbox" id="clash-sort-delay" onchange="filterAndRenderSubProxies(false)">
+              按延迟排序
+            </label>
+          </div>
+          <span class="sub-meta" style="margin:0;">点节点名可测纯净度与 AI 解锁（无需熔断锁定）</span>
+        </div>
+        <div id="clash-sub-batch-bar" class="batch-probe-bar" style="display:none;margin-bottom:6px;">
+          <span class="bp-txt" id="clash-sub-batch-txt"></span>
+          <button type="button" class="mini-btn danger-btn" onclick="stopSubPickedBatchProbe()">停止</button>
         </div>
 
         <div id="clash-proxy-pool" class="proxy-pool">
@@ -838,8 +898,45 @@
     </label>
     <div class="modal-actions">
       <button type="button" id="modal-tag-btn" onclick="openTagFromDetail()" style="margin-right:auto;">编辑标注</button>
+      <button type="button" class="danger-btn" id="modal-remove-btn" onclick="removeNodeFromDetail()" style="display:none;">移除此节点</button>
       <button type="button" onclick="closeModal()">关闭</button>
       <button type="button" class="primary" id="modal-confirm-btn" onclick="confirmSwitch()">确认切换</button>
+    </div>
+  </div>
+</div>
+
+<!-- 一键批量 AI 体检（慎用确认弹窗） -->
+<div id="batch-probe-modal" class="modal-mask" onclick="if(event.target===this)closeBatchProbeModal()">
+  <div class="modal" style="max-width:480px;">
+    <h3 id="bp-modal-title">通道一键 AI 体检（慎用）</h3>
+    <div class="nd-risk-warn" style="margin-bottom:12px;">
+      ⚠️ <strong>日常推荐点单个节点测试。</strong>批量全测虽已改为逐条低频排队（每条间隔约 1.5 秒、随时可中止），但若同出口 IP 挂了多条中转线，或几分钟内反复连点全扫，仍可能触发目标网站的人机验证或限流（不携带登录态，不会封号，但短期内浏览 AI 网页可能多弹一次验证）。
+    </div>
+    <p id="bp-modal-desc" style="font-size:12.5px;color:#cbd5e1;margin-bottom:12px;"></p>
+    <label class="chk-label" style="margin-bottom:8px;">
+      <input type="checkbox" id="bp-auto-tag" checked>
+      <span>测完自动写入 AI 推荐标签（默认保护手动标签不被覆盖）</span>
+    </label>
+    <label class="chk-label" style="margin-bottom:14px;">
+      <input type="checkbox" id="bp-overwrite-manual">
+      <span>同时覆盖已有的手动标签（谨慎勾选）</span>
+    </label>
+    <div class="modal-actions">
+      <button type="button" onclick="closeBatchProbeModal()">取消</button>
+      <button type="button" class="warn-btn" id="bp-confirm-btn" onclick="confirmBatchProbe()">确认开始逐条体检</button>
+    </div>
+  </div>
+</div>
+
+<!-- 订阅库候选节点隔离体检弹窗 -->
+<div id="sub-probe-modal" class="modal-mask" onclick="if(event.target===this)closeSubProbeModal()">
+  <div class="modal" style="max-width:520px;">
+    <h3>订阅候选节点全面体检</h3>
+    <div id="sp-meta-card" class="nd-meta-card"></div>
+    <div id="sp-probe-box" class="nd-probe-card"></div>
+    <div class="modal-actions">
+      <button type="button" onclick="closeSubProbeModal()">关闭</button>
+      <button type="button" class="primary" id="sp-pick-btn" onclick="pickProbedSubNode()">勾选加入待同步清单</button>
     </div>
   </div>
 </div>
@@ -1164,6 +1261,42 @@ let nodeProbesCache = {};
 let pendingSwitch = null;
 let pendingNoteAcc = null;
 let histFilter = "all";
+const nodeListScrollMap = {};
+const channelTopHtmlCache = {};
+const channelListHtmlCache = {};
+let lastRenderedChannelIds = "";
+const testingDelayChs = new Set();
+let lastLogListHtml = "";
+let lastHistBodyHtml = "";
+let batchPollTimer = null;
+let pendingBatchChannel = null;
+const subNodeProbesCache = {};
+const subNodeDelaysCache = {};
+const SUB_PROBE_STORAGE_KEY = "routedock_sub_probes_v1";
+let pendingSubProbe = null;
+let subProbingKey = "";
+let subBatchRunning = false;
+let subBatchStopFlag = false;
+
+function loadSubProbeCaches() {
+  try {
+    const raw = localStorage.getItem(SUB_PROBE_STORAGE_KEY);
+    if (!raw) return;
+    const obj = JSON.parse(raw);
+    if (obj && typeof obj.probes === "object") Object.assign(subNodeProbesCache, obj.probes);
+    if (obj && typeof obj.delays === "object") Object.assign(subNodeDelaysCache, obj.delays);
+  } catch (e) {}
+}
+
+function saveSubProbeCaches() {
+  try {
+    localStorage.setItem(SUB_PROBE_STORAGE_KEY, JSON.stringify({
+      probes: subNodeProbesCache,
+      delays: subNodeDelaysCache,
+    }));
+  } catch (e) {}
+}
+loadSubProbeCaches();
 
 function esc(s) {
   return String(s == null ? "" : s)
@@ -1217,6 +1350,137 @@ function getNodeTag(ch, nodeName) {
     return { text: t, level: lvl };
   }
   return null;
+}
+
+function buildChannelCardParts(cid) {
+  const c = (state.channels || {})[cid] || {};
+  const st = statusMeta(c.status, c.killed);
+  const info = c.ip_info || {};
+  const org = info.org || "--";
+  const loc = [info.city, info.region, info.country].filter(Boolean).join(", ") || "--";
+  const dmap = delaysCache[cid] || {};
+  const pmap = Object.assign({}, nodeProbesCache[cid] || {}, c.node_probes || {});
+  nodeProbesCache[cid] = pmap;
+  const killedBanner = c.killed ? (() => {
+    const kParts = [];
+    if (c.last_kill_ip) {
+      const kOrg = (c.last_kill_ip_info && (c.last_kill_ip_info.org || c.last_kill_ip_info.isp)) || "";
+      kParts.push(kOrg ? `异常 IP：${c.last_kill_ip}（${kOrg}）` : `异常 IP：${c.last_kill_ip}`);
+    } else if (c.last_kill_reason) {
+      kParts.push(c.last_kill_reason);
+    }
+    const kMeta = kParts.length ? `（${kParts.join(" · ")}）` : "";
+    return `<div class="killed-node-banner">🛑 当前通道已熔断停流${esc(kMeta)}。可直接点击下方任意节点独立隔离探测出口 IP，确认安全后一键切换并恢复。</div>`;
+  })() : "";
+  const nodesHtml = (c.nodes || []).map((n, nidx) => {
+    const isCur = n === c.current_node;
+    const tag = getNodeTag(c, n);
+    const probe = pmap[n];
+    const ms = typeof dmap[n] === "number"
+      ? dmap[n]
+      : (probe && typeof probe.delay_ms === "number" && probe.delay_ms !== -1 ? probe.delay_ms : (probe && probe.delay_ms === -1 && probe.isolated ? -1 : undefined));
+    const msTxt = typeof ms === "number" ? (ms > 0 ? `${ms} ms` : "超时") : "未测速";
+    let aiChips = "";
+    if (probe && probe.ai_probe && Array.isArray(probe.ai_probe.badges)) {
+      const svcs = probe.ai_probe.services || {};
+      const gTip = `Gemini 网页：${(svcs.gemini_web && svcs.gemini_web.label) || "--"} | API：${(svcs.gemini_api && svcs.gemini_api.label) || "--"}`;
+      const oTip = `ChatGPT 网页：${(svcs.chatgpt_web && svcs.chatgpt_web.label) || "--"} | OpenAI API：${(svcs.openai_api && svcs.openai_api.label) || "--"}`;
+      aiChips = probe.ai_probe.badges.map(b => {
+        const cls = b.status === "ok" ? "ok" : (b.status === "warn" ? "warn" : "bad");
+        const tip = b.key === "gemini" ? gTip : oTip;
+        return `<span class="ai-badge-chip ${cls}" title="${esc(tip)}">${esc(b.label)}</span>`;
+      }).join("");
+    }
+    let probeChip = "";
+    if (probe && probe.assessment) {
+      const plvl = probe.assessment.level || "warning";
+      const icon = plvl === "ok" ? "✅" : (plvl === "danger" ? "🚨" : "⚠️");
+      const chipTxt = probe.ip
+        ? `${icon} ${probe.ip}`
+        : (probe.assessment.block_kind === "unreachable" ? "🚨 不可达" : `${icon} 待核实`);
+      const pTitle = `${probe.assessment.summary || ""} · ${probe.location || "--"} · ${probe.org || "--"}（${probe.probed_at || ""}）`;
+      probeChip = `<span class="node-probe-chip ${esc(plvl)}" title="${esc(pTitle)}">${esc(chipTxt)}</span>`;
+    }
+    return `
+      <div class="node-item ${isCur ? "active" : ""}" onclick="openNodeDetailByIndex('${esc(cid)}', ${nidx})">
+        <div class="node-name" title="${esc(tag ? `${n}（${tag.text}）` : n)}">
+          ${isCur ? '<span class="tag-cur">当前</span>' : ''}
+          ${tag ? `<span class="tag-node ${esc(tag.level)}">${esc(tag.text)}</span>` : ''}
+          <span style="overflow:hidden;text-overflow:ellipsis;">${esc(n)}</span>
+        </div>
+        <div class="node-right">
+          ${aiChips}
+          ${probeChip}
+          <span class="delay ${delayClass(ms)}">${esc(msTxt)}</span>
+          <button type="button" class="node-tag-btn ${tag ? "has-tag" : ""}" title="${tag ? "编辑节点标注" : "添加节点标注"}" onclick="event.stopPropagation(); openNodeTagModalByIndex('${esc(cid)}', ${nidx})">标</button>
+        </div>
+      </div>
+    `;
+  }).join("") || '<div style="padding:16px;color:var(--muted);font-size:13px;">暂无节点列表</div>';
+
+  const lockMode = c.lock_mode || "strict_ip";
+  const modeLabel = c.lock_mode_label || (lockMode === "jp_residential" ? "动态真家宽锁区" : "严锁单 IP");
+  const nextMode = lockMode === "jp_residential" ? "strict_ip" : "jp_residential";
+  const modeSwitchBtn = c.supports_residential_mode
+    ? `<button onclick="setLockMode('${esc(cid)}', '${nextMode}')">${lockMode === "jp_residential" ? "切回严锁单 IP" : "启用动态真家宽锁区"}</button>`
+    : "";
+  const killBtn = c.killed
+    ? `<button class="primary" onclick="toggleKillState('${esc(cid)}', false)">恢复通道</button><button class="warn-btn" onclick="toggleKillState('${esc(cid)}', false, true)">认可当前 IP 并恢复</button>`
+    : `<button class="danger-btn" onclick="toggleKillState('${esc(cid)}', true)">熔断断流</button>`;
+  const closeWinsBtn = `<button class="danger-btn" onclick="openCloseChannelModal('${esc(cid)}')">关闭本通道窗口</button>`;
+  const ksChecked = c.kill_switch ? "checked" : "";
+  const srcTag = c.source_type === "manual_proxy" ? "独享代理" : "订阅通道";
+  const isTesting = testingDelayChs.has(cid);
+  const bp = c.batch_probe || {};
+  const bpRunning = Boolean(bp.running);
+  const batchBtn = bpRunning
+    ? `<button disabled title="正在逐条温和体检">扫描中 ${esc(bp.done || 0)}/${esc(bp.total || 0)}</button>`
+    : `<button class="warn-btn" onclick="openBatchProbeModal('${esc(cid)}')" title="推荐单个点测；批量全测有轻微限流/验证风险，请勿频繁连点">一键AI体检(慎用)</button>`;
+  const batchBarHtml = bpRunning
+    ? `<div class="batch-probe-bar"><span class="bp-txt">⏳ 正在逐条体检 ${esc(bp.done || 0)}/${esc(bp.total || 0)}：${esc(bp.current_node || "")}（温和间隔防限流）</span><button type="button" class="mini-btn danger-btn" onclick="stopBatchProbe('${esc(cid)}')">停止扫描</button></div>`
+    : "";
+
+  const topHtml = `
+    <div class="ch-header">
+      <div>
+        <div class="ch-title">${esc(c.label)}（端口 ${esc(c.port)}）</div>
+        <div class="acc-sub">${esc(srcTag)} · 当前节点：${esc(c.current_node || "--")}</div>
+      </div>
+      <div class="card-acts">
+        <button class="mini-btn" onclick="openNodeModal('${esc(cid)}')">配置</button>
+        <button class="mini-btn danger-btn" onclick="confirmDeleteNode('${esc(cid)}')">删除</button>
+        <span class="pill ${st.cls}"><span class="dot"></span>${esc(st.text)}</span>
+      </div>
+    </div>
+    <div class="ip-box">
+      <div>
+        <div class="lbl">当前真实出口 IP</div>
+        <div class="val mono">${esc(c.actual_ip || "无法探测")}</div>
+        <div class="acc-sub">${esc(loc)}</div>
+      </div>
+      <div>
+        <div class="lbl">${esc(modeLabel)}（当前基准 IP）</div>
+        <div class="val mono">${esc(c.locked_ip || "未锁定")}</div>
+        <div class="acc-sub">${esc(org)}</div>
+      </div>
+    </div>
+    <div class="ch-tools">
+      <button onclick="testDelays('${esc(cid)}', this)" ${isTesting ? "disabled" : ""}>${isTesting ? "测速中..." : "全节点测速"}</button>
+      ${batchBtn}
+      <button class="warn-btn" onclick="lockIp('${esc(cid)}')">将当前 IP 设为锁定基准</button>
+      ${modeSwitchBtn}
+      ${killBtn}
+      ${closeWinsBtn}
+      <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;color:var(--muted);cursor:pointer;">
+        <input type="checkbox" ${ksChecked} onchange="setChannelKillSwitch('${esc(cid)}', this.checked)">
+        漂移自动拉闸
+      </label>
+      <span class="sub-meta">当前延迟：${c.delay_ms > 0 ? c.delay_ms + " ms" : "--"}</span>
+    </div>
+    ${batchBarHtml}
+  `;
+  const listHtml = `${killedBanner}${nodesHtml}`;
+  return { topHtml, listHtml };
 }
 
 function render() {
@@ -1428,116 +1692,61 @@ function render() {
     `;
   }).join("") || '<div class="card" style="color:var(--muted);">暂无页面配置，点击右上角「＋ 新增页面」即可添加。</div>';
 
-  // 动态受控通道卡片
+  // 动态受控通道卡片（就地差量更新并持久化滚动位置，避免轮询或操作时跳回顶部）
   const chIds = Object.keys(state.channels || {}).filter(cid => (state.channels[cid] || {}).managed);
-  document.getElementById("channels-grid").innerHTML = chIds.map(cid => {
-    const c = (state.channels || {})[cid] || {};
-    const st = statusMeta(c.status, c.killed);
-    const info = c.ip_info || {};
-    const org = info.org || "--";
-    const loc = [info.city, info.region, info.country].filter(Boolean).join(", ") || "--";
-    const dmap = delaysCache[cid] || {};
-    const pmap = Object.assign({}, nodeProbesCache[cid] || {}, c.node_probes || {});
-    nodeProbesCache[cid] = pmap;
-    const killedBanner = c.killed ? (() => {
-      const kParts = [];
-      if (c.last_kill_ip) {
-        const kOrg = (c.last_kill_ip_info && (c.last_kill_ip_info.org || c.last_kill_ip_info.isp)) || "";
-        kParts.push(kOrg ? `异常 IP：${c.last_kill_ip}（${kOrg}）` : `异常 IP：${c.last_kill_ip}`);
-      } else if (c.last_kill_reason) {
-        kParts.push(c.last_kill_reason);
+  const gridEl = document.getElementById("channels-grid");
+  gridEl.querySelectorAll(".node-list[data-ch-id]").forEach(el => {
+    const id = el.getAttribute("data-ch-id");
+    if (id) nodeListScrollMap[id] = el.scrollTop;
+  });
+  const chIdsKey = chIds.join("\u001f");
+  if (chIdsKey === lastRenderedChannelIds && gridEl.children.length === chIds.length) {
+    const cardEls = Array.from(gridEl.children);
+    chIds.forEach(cid => {
+      const cardEl = cardEls.find(el => el.getAttribute("data-ch-card") === cid);
+      if (!cardEl) return;
+      const topEl = cardEl.querySelector(".ch-top-area");
+      const listEl = cardEl.querySelector(".node-list[data-ch-id]");
+      const parts = buildChannelCardParts(cid);
+      if (topEl && channelTopHtmlCache[cid] !== parts.topHtml) {
+        topEl.innerHTML = parts.topHtml;
+        channelTopHtmlCache[cid] = parts.topHtml;
       }
-      const kMeta = kParts.length ? `（${kParts.join(" · ")}）` : "";
-      return `<div class="killed-node-banner">🛑 当前通道已熔断停流${esc(kMeta)}。可直接点击下方任意节点独立隔离探测出口 IP，确认安全后一键切换并恢复。</div>`;
-    })() : "";
-    const nodesHtml = (c.nodes || []).map((n, nidx) => {
-      const isCur = n === c.current_node;
-      const tag = getNodeTag(c, n);
-      const probe = pmap[n];
-      const ms = typeof dmap[n] === "number"
-        ? dmap[n]
-        : (probe && typeof probe.delay_ms === "number" && probe.delay_ms !== -1 ? probe.delay_ms : (probe && probe.delay_ms === -1 && probe.isolated ? -1 : undefined));
-      const msTxt = typeof ms === "number" ? (ms > 0 ? `${ms} ms` : "超时") : "未测速";
-      let probeChip = "";
-      if (probe && probe.assessment) {
-        const plvl = probe.assessment.level || "warning";
-        const icon = plvl === "ok" ? "✅" : (plvl === "danger" ? "🚨" : "⚠️");
-        const chipTxt = probe.ip
-          ? `${icon} ${probe.ip}`
-          : (probe.assessment.block_kind === "unreachable" ? "🚨 不可达" : `${icon} 待核实`);
-        const pTitle = `${probe.assessment.summary || ""} · ${probe.location || "--"} · ${probe.org || "--"}（${probe.probed_at || ""}）`;
-        probeChip = `<span class="node-probe-chip ${esc(plvl)}" title="${esc(pTitle)}">${esc(chipTxt)}</span>`;
+      if (listEl && channelListHtmlCache[cid] !== parts.listHtml) {
+        const savedTop = listEl.scrollTop;
+        nodeListScrollMap[cid] = savedTop;
+        listEl.innerHTML = parts.listHtml;
+        channelListHtmlCache[cid] = parts.listHtml;
+        listEl.scrollTop = savedTop;
       }
+    });
+  } else {
+    const activeSet = new Set(chIds);
+    Object.keys(channelTopHtmlCache).forEach(k => { if (!activeSet.has(k)) delete channelTopHtmlCache[k]; });
+    Object.keys(channelListHtmlCache).forEach(k => { if (!activeSet.has(k)) delete channelListHtmlCache[k]; });
+    gridEl.innerHTML = chIds.map(cid => {
+      const parts = buildChannelCardParts(cid);
+      channelTopHtmlCache[cid] = parts.topHtml;
+      channelListHtmlCache[cid] = parts.listHtml;
       return `
-        <div class="node-item ${isCur ? "active" : ""}" onclick="openNodeDetailByIndex('${esc(cid)}', ${nidx})">
-          <div class="node-name" title="${esc(tag ? `${n}（${tag.text}）` : n)}">
-            ${isCur ? '<span class="tag-cur">当前</span>' : ''}
-            ${tag ? `<span class="tag-node ${esc(tag.level)}">${esc(tag.text)}</span>` : ''}
-            <span style="overflow:hidden;text-overflow:ellipsis;">${esc(n)}</span>
-          </div>
-          <div class="node-right">
-            ${probeChip}
-            <span class="delay ${delayClass(ms)}">${esc(msTxt)}</span>
-            <button type="button" class="node-tag-btn ${tag ? "has-tag" : ""}" title="${tag ? "编辑节点标注" : "添加节点标注"}" onclick="event.stopPropagation(); openNodeTagModalByIndex('${esc(cid)}', ${nidx})">标</button>
-          </div>
+        <div class="card" data-ch-card="${esc(cid)}">
+          <div class="ch-top-area">${parts.topHtml}</div>
+          <div class="node-list" data-ch-id="${esc(cid)}">${parts.listHtml}</div>
         </div>
       `;
-    }).join("") || '<div style="padding:16px;color:var(--muted);font-size:13px;">暂无节点列表</div>';
-
-    const lockMode = c.lock_mode || "strict_ip";
-    const modeLabel = c.lock_mode_label || (lockMode === "jp_residential" ? "动态真家宽锁区" : "严锁单 IP");
-    const nextMode = lockMode === "jp_residential" ? "strict_ip" : "jp_residential";
-    const modeSwitchBtn = c.supports_residential_mode
-      ? `<button onclick="setLockMode('${esc(cid)}', '${nextMode}')">${lockMode === "jp_residential" ? "切回严锁单 IP" : "启用动态真家宽锁区"}</button>`
-      : "";
-    const killBtn = c.killed
-      ? `<button class="primary" onclick="toggleKillState('${esc(cid)}', false)">恢复通道</button><button class="warn-btn" onclick="toggleKillState('${esc(cid)}', false, true)">认可当前 IP 并恢复</button>`
-      : `<button class="danger-btn" onclick="toggleKillState('${esc(cid)}', true)">熔断断流</button>`;
-    const closeWinsBtn = `<button class="danger-btn" onclick="openCloseChannelModal('${esc(cid)}')">关闭本通道窗口</button>`;
-    const ksChecked = c.kill_switch ? "checked" : "";
-    const srcTag = c.source_type === "manual_proxy" ? "独享代理" : "订阅通道";
-
-    return `
-      <div class="card">
-        <div class="ch-header">
-          <div>
-            <div class="ch-title">${esc(c.label)}（端口 ${esc(c.port)}）</div>
-            <div class="acc-sub">${esc(srcTag)} · 当前节点：${esc(c.current_node || "--")}</div>
-          </div>
-          <div class="card-acts">
-            <button class="mini-btn" onclick="openNodeModal('${esc(cid)}')">配置</button>
-            <button class="mini-btn danger-btn" onclick="confirmDeleteNode('${esc(cid)}')">删除</button>
-            <span class="pill ${st.cls}"><span class="dot"></span>${esc(st.text)}</span>
-          </div>
-        </div>
-        <div class="ip-box">
-          <div>
-            <div class="lbl">当前真实出口 IP</div>
-            <div class="val mono">${esc(c.actual_ip || "无法探测")}</div>
-            <div class="acc-sub">${esc(loc)}</div>
-          </div>
-          <div>
-            <div class="lbl">${esc(modeLabel)}（当前基准 IP）</div>
-            <div class="val mono">${esc(c.locked_ip || "未锁定")}</div>
-            <div class="acc-sub">${esc(org)}</div>
-          </div>
-        </div>
-        <div class="ch-tools">
-          <button onclick="testDelays('${esc(cid)}', this)">全节点测速</button>
-          <button class="warn-btn" onclick="lockIp('${esc(cid)}')">将当前 IP 设为锁定基准</button>
-          ${modeSwitchBtn}
-          ${killBtn}
-          ${closeWinsBtn}
-          <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;color:var(--muted);cursor:pointer;">
-            <input type="checkbox" ${ksChecked} onchange="setChannelKillSwitch('${esc(cid)}', this.checked)">
-            漂移自动拉闸
-          </label>
-          <span class="sub-meta">当前延迟：${c.delay_ms > 0 ? c.delay_ms + " ms" : "--"}</span>
-        </div>
-        <div class="node-list">${killedBanner}${nodesHtml}</div>
-      </div>
-    `;
-  }).join("");
+    }).join("");
+    lastRenderedChannelIds = chIdsKey;
+    gridEl.querySelectorAll(".node-list[data-ch-id]").forEach(el => {
+      const id = el.getAttribute("data-ch-id");
+      if (!id) return;
+      el.addEventListener("scroll", () => {
+        nodeListScrollMap[id] = el.scrollTop;
+      }, { passive: true });
+      if (typeof nodeListScrollMap[id] === "number") {
+        el.scrollTop = nodeListScrollMap[id];
+      }
+    });
+  }
 
   // 非托管本机端口通道卡片
   const unmanagedIds = Object.keys(state.channels || {}).filter(cid => !(state.channels[cid] || {}).managed);
@@ -1577,19 +1786,158 @@ function render() {
     `;
   }).join("");
 
-  document.getElementById("log-list").innerHTML = (state.events || []).slice(0, 25).map(e => `
+  const logListEl = document.getElementById("log-list");
+  const logHtml = (state.events || []).slice(0, 25).map(e => `
     <div class="log-row ${esc(e.level)}">
       <span class="log-time mono">${esc(e.time)}</span>
       <span>${esc(e.message)}</span>
       ${e.count > 1 ? `<span class="log-count">×${esc(e.count)}</span>` : ""}
     </div>
   `).join("") || '<div style="color:var(--muted);font-size:12px;">暂无异常记录</div>';
+  if (logListEl && logHtml !== lastLogListHtml) {
+    const savedLogTop = logListEl.scrollTop;
+    logListEl.innerHTML = logHtml;
+    lastLogListHtml = logHtml;
+    logListEl.scrollTop = savedLogTop;
+  }
 
   renderHistory();
   if (currentMainView === "clash") {
     renderClashMatrix();
     syncClashChannelSelectors();
   }
+  syncBatchPollTimer();
+}
+
+function syncBatchPollTimer() {
+  const chs = Object.values((state && state.channels) || {});
+  const anyRunning = chs.some(c => c && c.batch_probe && c.batch_probe.running);
+  if (anyRunning && !batchPollTimer) {
+    batchPollTimer = setInterval(refresh, 1500);
+  } else if (!anyRunning && batchPollTimer) {
+    clearInterval(batchPollTimer);
+    batchPollTimer = null;
+  }
+}
+
+function openBatchProbeModal(chId) {
+  const ch = ((state && state.channels) || {})[chId] || {};
+  pendingBatchChannel = chId;
+  const total = (ch.nodes || []).length;
+  document.getElementById("bp-modal-title").textContent = `「${ch.label || chId}」一键 AI 体检（慎用）`;
+  document.getElementById("bp-modal-desc").textContent =
+    `即将逐条测试该通道共 ${total} 条节点的 IP 纯净度、Gemini/ChatGPT 解锁与长连接稳态（预计耗时约 ${Math.max(1, Math.round(total * 5 / 60))} 分钟，可随时中止）。`;
+  document.getElementById("bp-auto-tag").checked = true;
+  document.getElementById("bp-overwrite-manual").checked = false;
+  document.getElementById("batch-probe-modal").classList.add("show");
+}
+
+function closeBatchProbeModal() {
+  pendingBatchChannel = null;
+  document.getElementById("batch-probe-modal").classList.remove("show");
+}
+
+async function confirmBatchProbe() {
+  if (!pendingBatchChannel) return;
+  const chId = pendingBatchChannel;
+  const autoTag = Boolean(document.getElementById("bp-auto-tag").checked);
+  const overwriteManual = Boolean(document.getElementById("bp-overwrite-manual").checked);
+  const btn = document.getElementById("bp-confirm-btn");
+  btn.disabled = true; btn.textContent = "启动中...";
+  try {
+    await fetchJson(`/api/channel/${encodeURIComponent(chId)}/batch-probe`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ auto_tag: autoTag, overwrite_manual_tags: overwriteManual }),
+    });
+    closeBatchProbeModal();
+    showToast("已启动低频逐条 AI 体检，可随时点击停止");
+    await refresh();
+  } catch (e) {
+    showToast("启动批量体检失败：" + e.message);
+  } finally {
+    btn.disabled = false; btn.textContent = "确认开始逐条体检";
+  }
+}
+
+async function stopBatchProbe(chId) {
+  try {
+    await fetchJson(`/api/channel/${encodeURIComponent(chId)}/batch-probe/stop`, { method: "POST" });
+    showToast("已请求停止批量体检（当前正在检测的这条完成后停下）");
+    await refresh();
+  } catch (e) {
+    showToast("停止失败：" + e.message);
+  }
+}
+
+function renderAiReportHtml(ai, applyTagFnExpr) {
+  if (!ai || !ai.services) return "";
+  const purity = ai.purity || {};
+  const pLvl = purity.level === "ok" ? "ok" : (purity.level === "bad" ? "bad" : "warn");
+  const stab = ai.stability || {};
+  const sLvl = stab.level === "ok" ? "ok" : (stab.level === "bad" ? "bad" : "warn");
+  const order = ["gemini_web", "gemini_api", "chatgpt_web", "openai_api"];
+  const cards = order.map(k => {
+    const it = ai.services[k] || {};
+    const st = it.status || "error";
+    const icon = st === "ok" ? "✅" : (st === "challenge" ? "⚠️" : "🚨");
+    const lat = it.latency_ms > 0 ? `${it.latency_ms}ms` : "";
+    return `
+      <div class="ai-svc-card ${esc(st)}">
+        <div class="ai-svc-head">
+          <span>${esc(it.name || k)}</span>
+          <span>${icon} ${esc(it.label || "--")}</span>
+        </div>
+        <div class="ai-svc-sub">${esc(it.detail || "")}${lat ? ` · ${esc(lat)}` : ""}</div>
+      </div>
+    `;
+  }).join("");
+  const sug = ai.suggested_tag || {};
+  const sugLvl = sug.level || "info";
+  const applyBtn = applyTagFnExpr && sug.text
+    ? `<button type="button" class="mini-btn primary" onclick="${applyTagFnExpr}">应用此建议标签</button>`
+    : "";
+  return `
+    <div class="ai-report-wrap">
+      <div class="ai-purity-row">
+        <span>IP 纯净度：<span class="ai-badge-chip ${pLvl}">${esc(purity.label || "待核实")}</span></span>
+        <span>稳态：<span class="ai-badge-chip ${sLvl}">${esc(stab.label || "--")}</span></span>
+      </div>
+      <div class="ai-svc-grid">${cards}</div>
+      ${sug.text ? `
+        <div class="ai-suggest-row">
+          <span>建议标签：<span class="tag-node ${esc(sugLvl)}">${esc(sug.text)}</span></span>
+          ${applyBtn}
+        </div>
+      ` : ""}
+    </div>
+  `;
+}
+
+async function applySuggestedTag(chId, nodeName, text, level) {
+  try {
+    await fetchJson(`/api/channel/${encodeURIComponent(chId)}/node-tag`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: nodeName, text, level }),
+    });
+    showToast(`已应用推荐标签：${text}`);
+    await refresh();
+    if (pendingSwitch && pendingSwitch.chId === chId && pendingSwitch.nodeName === nodeName) {
+      renderNodeDetailModal();
+    }
+  } catch (e) {
+    showToast("应用标签失败：" + e.message);
+  }
+}
+
+function applySuggestedTagFromDetail() {
+  if (!pendingSwitch) return;
+  const { chId, nodeName } = pendingSwitch;
+  const probe = _getNodeProbe(chId, nodeName);
+  const sug = probe && probe.ai_probe && probe.ai_probe.suggested_tag;
+  if (!sug || !sug.text) return;
+  applySuggestedTag(chId, nodeName, sug.text, sug.level || "info");
 }
 
 function renderHistory() {
@@ -1608,7 +1956,7 @@ function renderHistory() {
   const all = (state && state.ip_history) || [];
   const filtered = histFilter === "all" ? all : all.filter(x => x.channel === histFilter);
   document.getElementById("hist-count").textContent = `共 ${filtered.length} 条变更记录`;
-  document.getElementById("hist-body").innerHTML = filtered.map(h => `
+  const histHtml = filtered.map(h => `
     <tr>
       <td class="mono" style="white-space:nowrap;color:var(--muted);">${esc(h.time)}</td>
       <td>${esc(h.accounts)}</td>
@@ -1617,6 +1965,14 @@ function renderHistory() {
       <td>${esc(h.reason)}${h.node ? `<div style="color:var(--muted);font-size:11px;">${esc(h.node)}</div>` : ""}</td>
     </tr>
   `).join("") || '<tr><td colspan="5" style="text-align:center;color:var(--muted);padding:18px;">暂无出口 IP 变更记录（首次巡检后自动留痕）</td></tr>';
+  const histBodyEl = document.getElementById("hist-body");
+  if (histBodyEl && histHtml !== lastHistBodyHtml) {
+    const histWrap = histBodyEl.closest(".hist-wrap");
+    const savedHistTop = histWrap ? histWrap.scrollTop : 0;
+    histBodyEl.innerHTML = histHtml;
+    lastHistBodyHtml = histHtml;
+    if (histWrap) histWrap.scrollTop = savedHistTop;
+  }
 }
 
 function setHistFilter(f, btn) {
@@ -1624,6 +1980,8 @@ function setHistFilter(f, btn) {
   document.querySelectorAll(".hist-tab").forEach(el => el.classList.remove("active"));
   if (btn) btn.classList.add("active");
   renderHistory();
+  const histWrap = document.querySelector(".hist-wrap");
+  if (histWrap) histWrap.scrollTop = 0;
   if (currentMainView === "clash") {
     renderClashMatrix();
     syncClashChannelSelectors();
@@ -1877,17 +2235,18 @@ async function openAccount(accId) {
 }
 
 async function testDelays(chId, btn) {
-  btn.disabled = true; btn.textContent = "测速中...";
+  testingDelayChs.add(chId);
+  render();
   try {
     const res = await fetchJson(`/api/channel/${chId}/delay`, { method: "POST" });
     delaysCache[chId] = res.delays || {};
-    render();
     const lbl = ((state && state.channels && state.channels[chId]) || {}).label || chId;
     showToast(lbl + "节点测速完成");
   } catch (e) {
     showToast("测速失败：" + e.message);
   } finally {
-    btn.disabled = false; btn.textContent = "全节点测速";
+    testingDelayChs.delete(chId);
+    render();
   }
 }
 
@@ -2084,8 +2443,8 @@ function renderNodeDetailModal() {
 
   const probeBox = document.getElementById("nd-probe-box");
   const btnText = isProbing
-    ? (isCur && !isKilled && chObj.listening ? "实时探测中..." : "独立隔离探测中（约 2~4 秒）...")
-    : (probe ? "重新探测出口 IP" : "🔍 测延迟与真实出口 IP");
+    ? (isCur && !isKilled && chObj.listening ? "全面体检中（IP + AI + 稳态）..." : "独立隔离体检中（约 4~8 秒）...")
+    : (probe && probe.ai_probe ? "重新全面体检（IP + AI + 稳态）" : "🔍 全面体检（IP纯净度 + AI解锁 + 稳态）");
 
   let probeBody = "";
   if (probe && probe.assessment) {
@@ -2094,6 +2453,7 @@ function renderNodeDetailModal() {
     const icon = lvl === "ok" ? "✅" : (lvl === "danger" ? "🚨" : "⚠️");
     const delayTxt = probe.delay_ms > 0 ? `${probe.delay_ms} ms` : (probe.delay_ms === -1 ? "超时 / 未测出" : "--");
     const modeTxt = probe.isolated ? "独立隔离探针（零干扰）" : "当前通道实时探测";
+    const aiReportHtml = probe.ai_probe ? renderAiReportHtml(probe.ai_probe, "applySuggestedTagFromDetail()") : "";
     probeBody = `
       <div class="nd-assess-banner ${esc(lvl)}">
         <div style="font-weight:700;">${icon} ${esc(a.summary || "探测完成")}</div>
@@ -2105,6 +2465,7 @@ function renderNodeDetailModal() {
         <div class="nd-kv-item"><div class="k">归属地区</div><div class="v">${esc(probe.location || "--")}</div></div>
         <div class="nd-kv-item"><div class="k">宽带运营商</div><div class="v">${esc(probe.org || "--")}</div></div>
       </div>
+      ${aiReportHtml}
       <div style="font-size:11px;color:var(--muted);margin-bottom:10px;">探测方式：${esc(modeTxt)} · 检测时间：${esc(probe.probed_at || "--")}</div>
     `;
   } else if (isCur && !isKilled && chObj.listening && chObj.actual_ip) {
@@ -2141,6 +2502,14 @@ function renderNodeDetailModal() {
 
   const riskEl = document.getElementById("modal-risk-warn");
   const confirmBtn = document.getElementById("modal-confirm-btn");
+  const removeBtn = document.getElementById("modal-remove-btn");
+  if (removeBtn) {
+    const totalNodes = (chObj.nodes || []).length;
+    const canRemove = totalNodes > 1 && (!isCur || isKilled);
+    removeBtn.style.display = totalNodes > 1 ? "inline-block" : "none";
+    removeBtn.disabled = !canRemove;
+    removeBtn.title = isCur && !isKilled ? "当前在用节点请先切换到其他节点后再移除" : "从本通道配置文件中移除此节点";
+  }
   const isDanger = Boolean(probe && probe.assessment && probe.assessment.level === "danger");
   if (isDanger) {
     riskEl.style.display = "block";
@@ -2172,7 +2541,7 @@ async function probeNodeInModal() {
     const res = await fetchJson(`/api/channel/${encodeURIComponent(chId)}/probe-node`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name: nodeName }),
+      body: JSON.stringify({ name: nodeName, include_ai: true }),
     });
     if (!nodeProbesCache[chId]) nodeProbesCache[chId] = {};
     nodeProbesCache[chId][nodeName] = res;
@@ -2199,6 +2568,31 @@ async function probeNodeInModal() {
 function closeModal() {
   pendingSwitch = null;
   document.getElementById("switch-modal").classList.remove("show");
+}
+
+async function removeNodeFromDetail() {
+  if (!pendingSwitch) return;
+  const { chId, nodeName } = pendingSwitch;
+  const chObj = (state && state.channels && state.channels[chId]) || {};
+  if (!confirm(`确定从「${chObj.label || chId}」移除节点：\n${nodeName}\n\n（会自动备份原配置并热重载，不会影响当前正在使用的节点）`)) return;
+  const btn = document.getElementById("modal-remove-btn");
+  if (btn) btn.disabled = true;
+  try {
+    const res = await fetchJson(`/api/channel/${encodeURIComponent(chId)}/remove-node`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: nodeName }),
+    });
+    if (nodeProbesCache[chId]) delete nodeProbesCache[chId][nodeName];
+    if (delaysCache[chId]) delete delaysCache[chId][nodeName];
+    closeModal();
+    showToast(res.message || "已移除节点");
+    await refresh();
+  } catch (e) {
+    showToast("移除失败：" + e.message);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 }
 
 async function confirmSwitch() {
@@ -2975,19 +3369,36 @@ async function loadSubProxies(subRef) {
 function getFilteredSubProxies() {
   const q = (document.getElementById("clash-node-q").value || "").trim().toLowerCase();
   const pr = (document.getElementById("clash-node-proto").value || "").trim().toLowerCase();
-  return subProxiesRaw.filter(it => {
+  const onlyAliveEl = document.getElementById("clash-only-alive");
+  const sortDelayEl = document.getElementById("clash-sort-delay");
+  const onlyAlive = Boolean(onlyAliveEl && onlyAliveEl.checked);
+  const sortDelay = Boolean(sortDelayEl && sortDelayEl.checked);
+  const dmap = subNodeDelaysCache[selectedSubRef] || {};
+
+  let list = subProxiesRaw.filter(it => {
     if (q && !it.name.toLowerCase().includes(q)) return false;
     if (pr && it.type !== pr) return false;
+    if (onlyAlive && typeof dmap[it.name] === "number" && dmap[it.name] <= 0) return false;
     return true;
   });
+  if (sortDelay) {
+    list = list.slice().sort((a, b) => {
+      const da = typeof dmap[a.name] === "number" && dmap[a.name] > 0 ? dmap[a.name] : 999999;
+      const db = typeof dmap[b.name] === "number" && dmap[b.name] > 0 ? dmap[b.name] : 999999;
+      return da - db;
+    });
+  }
+  return list;
 }
 
 let subFilteredCache = [];
 
-function filterAndRenderSubProxies() {
+function filterAndRenderSubProxies(preserveScroll = false) {
   const pool = document.getElementById("clash-proxy-pool");
   const meta = document.getElementById("clash-pick-meta");
+  const savedPoolTop = preserveScroll && pool ? pool.scrollTop : 0;
   const filtered = getFilteredSubProxies();
+  const dmap = subNodeDelaysCache[selectedSubRef] || {};
   subFilteredCache = filtered.slice(0, 300);
   meta.textContent = `筛选 ${filtered.length} / ${subProxiesRaw.length} 条 · 已勾选 ${pickedProxyNames.size} 条`;
   if (!filtered.length) {
@@ -2996,16 +3407,218 @@ function filterAndRenderSubProxies() {
   }
   pool.innerHTML = subFilteredCache.map((it, idx) => {
     const chk = pickedProxyNames.has(it.name) ? "checked" : "";
+    const spKey = `${selectedSubRef}::${it.name}`;
+    const sp = subNodeProbesCache[spKey];
+    const spBadges = (sp && sp.ai_probe && Array.isArray(sp.ai_probe.badges))
+      ? sp.ai_probe.badges.map(b => {
+          const cls = b.status === "ok" ? "ok" : (b.status === "warn" ? "warn" : "bad");
+          return `<span class="ai-badge-chip ${cls}">${esc(b.label)}</span>`;
+        }).join("")
+      : "";
+    let spIpChip = "";
+    if (sp) {
+      const pKind = (sp.ai_probe && sp.ai_probe.purity && sp.ai_probe.purity.kind) || "";
+      const pLvl = (sp.ai_probe && sp.ai_probe.purity && sp.ai_probe.purity.level) || "warn";
+      const chipCls = pLvl === "ok" ? "ok" : (pLvl === "bad" ? "danger" : "warning");
+      const icon = pLvl === "ok" ? "✅" : (pLvl === "bad" ? "🚨" : "⚠️");
+      const purityTxt = pKind === "residential" ? "家宽" : (pKind === "datacenter" ? "机房" : "");
+      const ipTxt = sp.ip ? `${icon} ${sp.ip}${purityTxt ? "·" + purityTxt : ""}` : "🚨 不可达";
+      const tip = `${sp.location || "--"} · ${sp.org || "--"}（${sp.probed_at || ""}）`;
+      spIpChip = `<span class="node-probe-chip ${chipCls}" title="${esc(tip)}">${esc(ipTxt)}</span>`;
+    }
+    const rawMs = typeof dmap[it.name] === "number"
+      ? dmap[it.name]
+      : (sp && typeof sp.delay_ms === "number" && sp.delay_ms !== -1 ? sp.delay_ms : (sp && sp.delay_ms === -1 ? -1 : undefined));
+    const msHtml = typeof rawMs === "number"
+      ? `<span class="delay ${delayClass(rawMs)}">${rawMs > 0 ? rawMs + "ms" : "超时"}</span>`
+      : "";
     return `
-      <label class="proxy-pick-item" style="margin:0;">
+      <div class="proxy-pick-item" style="margin:0;" onclick="openSubNodeProbeModalByIdx(${idx})">
         <div class="proxy-pick-left">
-          <input type="checkbox" data-idx="${idx}" ${chk} onchange="togglePickProxyByIdx(this, ${idx})">
-          <span title="${esc(it.name)}">${esc(it.name)}</span>
+          <input type="checkbox" data-idx="${idx}" ${chk} onclick="event.stopPropagation()" onchange="togglePickProxyByIdx(this, ${idx})">
+          <span title="${esc(it.name)}（点击查看/体检纯净度与 AI）">${esc(it.name)}</span>
         </div>
-        <span class="proto-badge">${esc(it.type || "proxy")}</span>
-      </label>
+        <div class="sub-probe-right">
+          ${spBadges}
+          ${spIpChip}
+          ${msHtml}
+          <button type="button" class="sub-probe-btn" onclick="event.stopPropagation(); openSubNodeProbeModalByIdx(${idx})">体检</button>
+          <span class="proto-badge">${esc(it.type || "proxy")}</span>
+        </div>
+      </div>
     `;
   }).join("");
+  if (preserveScroll && pool) pool.scrollTop = savedPoolTop;
+}
+
+async function testSubProxiesDelay(btn) {
+  if (!selectedSubRef) return showToast("请先选择订阅源");
+  const filtered = getFilteredSubProxies().slice(0, 80);
+  if (!filtered.length) return showToast("当前列表没有可测速节点");
+  const names = filtered.map(it => it.name);
+  if (btn) { btn.disabled = true; btn.textContent = "测速中..."; }
+  try {
+    const res = await fetchJson("/api/subscriptions/delay", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ sub_ref: selectedSubRef, names }),
+    });
+    if (!subNodeDelaysCache[selectedSubRef]) subNodeDelaysCache[selectedSubRef] = {};
+    Object.assign(subNodeDelaysCache[selectedSubRef], res.delays || {});
+    saveSubProbeCaches();
+    filterAndRenderSubProxies(true);
+    showToast(`已完成 ${res.tested || names.length} 条候选节点延迟测速`);
+  } catch (e) {
+    showToast("订阅测速失败：" + e.message);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "⚡ 测速(当前列表)"; }
+  }
+}
+
+async function startSubPickedBatchProbe() {
+  if (!selectedSubRef) return showToast("请先选择订阅源");
+  if (subBatchRunning) return showToast("正在批量体检已勾选节点");
+  const names = Array.from(pickedProxyNames);
+  if (!names.length) return showToast("请先勾选要体检的候选节点（建议一次勾选 3~10 条）");
+  if (!confirm(`确认对已勾选的 ${names.length} 条订阅候选节点逐条执行 AI 全面体检？\n\n⚠️ 慎用提醒：日常推荐单个点测；批量全测虽已按每条约 1.5 秒温和间隔串行执行，但同出口多线路或短时间反复全扫仍可能触发人机验证/限流（可随时点停止）。`)) return;
+
+  subBatchRunning = true;
+  subBatchStopFlag = false;
+  const bar = document.getElementById("clash-sub-batch-bar");
+  const txt = document.getElementById("clash-sub-batch-txt");
+  const btn = document.getElementById("clash-batch-sub-btn");
+  if (bar) bar.style.display = "flex";
+  if (btn) btn.disabled = true;
+  let done = 0;
+  for (let i = 0; i < names.length; i++) {
+    if (subBatchStopFlag) break;
+    const nm = names[i];
+    if (txt) txt.textContent = `⏳ 正在逐条体检已勾选 ${i}/${names.length}：${nm}（温和间隔防限流）`;
+    try {
+      const res = await fetchJson("/api/subscriptions/probe-node", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sub_ref: selectedSubRef, name: nm, include_ai: true }),
+      });
+      subNodeProbesCache[`${selectedSubRef}::${nm}`] = res;
+      if (typeof res.delay_ms === "number" && res.delay_ms > 0) {
+        if (!subNodeDelaysCache[selectedSubRef]) subNodeDelaysCache[selectedSubRef] = {};
+        subNodeDelaysCache[selectedSubRef][nm] = res.delay_ms;
+      }
+      saveSubProbeCaches();
+      filterAndRenderSubProxies(true);
+    } catch (e) {}
+    done = i + 1;
+    if (i + 1 < names.length && !subBatchStopFlag) {
+      await new Promise(r => setTimeout(r, 1500));
+    }
+  }
+  subBatchRunning = false;
+  if (bar) bar.style.display = "none";
+  if (btn) btn.disabled = false;
+  showToast(subBatchStopFlag ? `已停止批量体检（已完成 ${done}/${names.length} 条）` : `已勾选节点体检完成（${done}/${names.length} 条）`);
+}
+
+function stopSubPickedBatchProbe() {
+  subBatchStopFlag = true;
+  showToast("将在当前这一条体检完成后停止");
+}
+
+function openSubNodeProbeModalByIdx(idx) {
+  const item = subFilteredCache[idx];
+  if (!item || !selectedSubRef) return;
+  pendingSubProbe = { subRef: selectedSubRef, nodeName: item.name, proto: item.type || "" };
+  renderSubProbeModal();
+  document.getElementById("sub-probe-modal").classList.add("show");
+}
+
+function closeSubProbeModal() {
+  pendingSubProbe = null;
+  document.getElementById("sub-probe-modal").classList.remove("show");
+}
+
+function pickProbedSubNode() {
+  if (!pendingSubProbe) return;
+  pickedProxyNames.add(pendingSubProbe.nodeName);
+  filterAndRenderSubProxies(true);
+  showToast(`已勾选：${pendingSubProbe.nodeName}`);
+  closeSubProbeModal();
+}
+
+function renderSubProbeModal() {
+  if (!pendingSubProbe) return;
+  const { subRef, nodeName, proto } = pendingSubProbe;
+  const spKey = `${subRef}::${nodeName}`;
+  const sp = subNodeProbesCache[spKey] || null;
+  const isProbing = subProbingKey === spKey;
+
+  document.getElementById("sp-meta-card").innerHTML = `
+    <div class="nd-meta-name">${esc(nodeName)}</div>
+    <div class="nd-meta-tags">
+      <span class="tag-node info">订阅候选节点</span>
+      ${proto ? `<span class="proto-badge">${esc(proto.toUpperCase())}</span>` : ""}
+    </div>
+  `;
+  let body = "";
+  if (sp) {
+    const delayTxt = sp.delay_ms > 0 ? `${sp.delay_ms} ms` : (sp.delay_ms === -1 ? "超时 / 未测出" : "--");
+    const aiHtml = sp.ai_probe ? renderAiReportHtml(sp.ai_probe, "") : "";
+    body = `
+      <div class="nd-kv-grid">
+        <div class="nd-kv-item"><div class="k">真实出口 IP</div><div class="v mono">${esc(sp.ip || "未获取到")}</div></div>
+        <div class="nd-kv-item"><div class="k">实测延迟</div><div class="v ${delayClass(sp.delay_ms)}">${esc(delayTxt)}</div></div>
+        <div class="nd-kv-item"><div class="k">归属地区</div><div class="v">${esc(sp.location || "--")}</div></div>
+        <div class="nd-kv-item"><div class="k">宽带运营商</div><div class="v">${esc(sp.org || "--")}</div></div>
+      </div>
+      ${aiHtml}
+      <div style="font-size:11px;color:var(--muted);margin-bottom:10px;">探测方式：独立隔离探针（零干扰） · 检测时间：${esc(sp.probed_at || "--")}</div>
+    `;
+  } else {
+    body = `
+      <div class="nd-assess-banner">
+        <div style="font-size:12px;line-height:1.5;">
+          点击下方按钮，将在<strong>独立临时端口</strong>先对这条订阅候选节点做 IP 纯净度、Gemini / ChatGPT 解锁与长连接稳态体检，
+          确认干净稳定后再勾选加入日区/美区等通道。
+        </div>
+      </div>
+    `;
+  }
+  const btnTxt = isProbing ? "独立隔离体检中（约 4~8 秒）..." : (sp ? "重新体检此候选节点" : "🔍 开始全面体检（IP + AI + 稳态）");
+  document.getElementById("sp-probe-box").innerHTML = `
+    ${body}
+    <button type="button" onclick="runSubNodeProbe()" ${isProbing ? "disabled" : ""} style="width:100%;">${esc(btnTxt)}</button>
+  `;
+}
+
+async function runSubNodeProbe() {
+  if (!pendingSubProbe) return;
+  const { subRef, nodeName } = pendingSubProbe;
+  const spKey = `${subRef}::${nodeName}`;
+  if (subProbingKey === spKey) return;
+  subProbingKey = spKey;
+  renderSubProbeModal();
+  try {
+    const res = await fetchJson("/api/subscriptions/probe-node", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ sub_ref: subRef, name: nodeName, include_ai: true }),
+    });
+    subNodeProbesCache[spKey] = res;
+    if (typeof res.delay_ms === "number" && res.delay_ms > 0) {
+      if (!subNodeDelaysCache[subRef]) subNodeDelaysCache[subRef] = {};
+      subNodeDelaysCache[subRef][nodeName] = res.delay_ms;
+    }
+    saveSubProbeCaches();
+    filterAndRenderSubProxies(true);
+    showToast(`候选节点体检完成：${(res.ai_probe && res.ai_probe.summary) || res.ip || ""}`);
+  } catch (e) {
+    showToast("候选节点体检失败：" + e.message);
+  } finally {
+    if (subProbingKey === spKey) subProbingKey = "";
+    if (pendingSubProbe && pendingSubProbe.subRef === subRef && pendingSubProbe.nodeName === nodeName) {
+      renderSubProbeModal();
+    }
+  }
 }
 
 function togglePickProxyByIdx(cb, idx) {
@@ -3028,7 +3641,7 @@ function selectAllSubNodes(check) {
     if (check) pickedProxyNames.add(it.name);
     else pickedProxyNames.delete(it.name);
   });
-  filterAndRenderSubProxies();
+  filterAndRenderSubProxies(true);
 }
 
 function invertSubNodes() {
@@ -3037,7 +3650,7 @@ function invertSubNodes() {
     if (pickedProxyNames.has(it.name)) pickedProxyNames.delete(it.name);
     else pickedProxyNames.add(it.name);
   });
-  filterAndRenderSubProxies();
+  filterAndRenderSubProxies(true);
 }
 
 async function refreshSelectedSub(btn) {

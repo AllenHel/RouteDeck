@@ -16,6 +16,7 @@ MODULE_LAYERS: dict[str, int] = {
     "src.core.single_instance": 0,
     "src.core.network": 0,
     "src.core.managed_apps": 0,
+    "src.core.ai_probe": 0,
     "src.ui": 0,
     "src.ui.geometry": 0,
     # L1 配置、代理通信与内核进程控制

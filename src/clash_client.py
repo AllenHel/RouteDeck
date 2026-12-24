@@ -404,7 +404,7 @@ def _parse_exit_ip_payload(source: str, data: dict) -> dict | None:
             org = f"{asn} {preferred_isp}".strip() if asn else preferred_isp
         else:
             org = as_str
-        return {
+        result = {
             "ip": ip,
             "city": str(data.get("city") or ""),
             "region": str(data.get("regionName") or ""),
@@ -414,6 +414,10 @@ def _parse_exit_ip_payload(source: str, data: dict) -> dict | None:
             "asn": asn,
             "domain": "",
         }
+        for flag in ("hosting", "proxy", "mobile"):
+            if flag in data:
+                result[flag] = bool(data.get(flag))
+        return result
     if source == "ipify":
         ip = str(data.get("ip") or "").strip()
         if not ip:
@@ -485,7 +489,7 @@ def get_exit_ip_info(proxy_port: int, timeout: float = 8.0) -> dict:
     geo_sources = (
         ("ipinfo", "https://ipinfo.io/json"),
         ("ipwhois", "https://ipwho.is/"),
-        ("ipapi", "http://ip-api.com/json/?fields=status,query,city,regionName,countryCode,org,isp,as"),
+        ("ipapi", "http://ip-api.com/json/?fields=status,query,city,regionName,countryCode,org,isp,as,mobile,proxy,hosting"),
     )
     ipify_source = ("ipify", "https://api.ipify.org?format=json")
     now_mono = time.monotonic()

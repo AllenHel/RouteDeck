@@ -173,10 +173,12 @@ def set_channel_node_tag(
     node_name: str,
     text: str = "",
     level: str = "info",
+    source: str = "manual",
+    skip_if_manual: bool = False,
     engine=None,
     config_file: Optional[Path] = None,
 ) -> dict:
-    """为指定托管通道下的节点新增、更新或清除展示标注（text 留空即清除）。"""
+    """为指定托管通道下的节点新增、更新或清除展示标注（text 留空即清除；支持保护手工标签）。"""
     with _MGR_LOCK:
         raw = _load_editable_raw_config(config_file)
         channels_list = raw.setdefault("channels", [])
@@ -197,6 +199,29 @@ def set_channel_node_tag(
 
         tags = target.get("node_tags")
         tags = dict(tags) if isinstance(tags, dict) else {}
+        existing = tags.get(clean_node)
+        if skip_if_manual and clean_text and isinstance(existing, dict):
+            ex_text = str(existing.get("text") or "").strip()
+            ex_source = str(existing.get("source") or "manual").strip().lower()
+            if ex_text and ex_source != "auto":
+                return {
+                    "ok": True,
+                    "skipped": True,
+                    "channel_id": ch_id,
+                    "node_name": clean_node,
+                    "tag": copy.deepcopy(existing),
+                    "node_tags": copy.deepcopy(tags),
+                }
+        elif skip_if_manual and clean_text and isinstance(existing, str) and existing.strip():
+            return {
+                "ok": True,
+                "skipped": True,
+                "channel_id": ch_id,
+                "node_name": clean_node,
+                "tag": existing,
+                "node_tags": copy.deepcopy(tags),
+            }
+
         if not clean_text:
             tags.pop(clean_node, None)
             if tags:
@@ -204,7 +229,10 @@ def set_channel_node_tag(
             else:
                 target.pop("node_tags", None)
         else:
-            tags[clean_node] = {"text": clean_text, "level": clean_level}
+            entry = {"text": clean_text, "level": clean_level}
+            if str(source or "manual").strip().lower() == "auto":
+                entry["source"] = "auto"
+            tags[clean_node] = entry
             target["node_tags"] = tags
 
         save_raw_config(raw, config_file)
@@ -212,9 +240,10 @@ def set_channel_node_tag(
             engine.reload_from_config()
         return {
             "ok": True,
+            "skipped": False,
             "channel_id": ch_id,
             "node_name": clean_node,
-            "tag": (target.get("node_tags") or {}).get(clean_node),
+            "tag": copy.deepcopy((target.get("node_tags") or {}).get(clean_node)),
             "node_tags": copy.deepcopy(target.get("node_tags") or {}),
         }
 
@@ -680,6 +709,90 @@ def apply_subscription_proxies_to_channel(
             "total": len(final_proxies),
             "added_count": len(added),
             "message": f"已{mode_txt}到「{target.get('label', ch_id)}」（现有 {len(final_proxies)} 条节点）",
+        }
+
+
+def remove_channel_node(
+    ch_id: str,
+    node_name: str,
+    engine=None,
+    reload_running: bool = True,
+    config_file: Optional[Path] = None,
+    runtime_dir: Optional[Path] = None,
+    reload_fn: Callable[[int, Path], bool] = clash_client.reload_config,
+) -> dict:
+    """安全移除托管通道中的单条非在用废节点（禁止删最后一条或当前在用节点）。"""
+    with _MGR_LOCK:
+        target_node = str(node_name or "").strip()
+        if not target_node:
+            return {"ok": False, "error": "缺少节点名称"}
+        raw = _load_editable_raw_config(config_file)
+        target = next((c for c in (raw.get("channels") or []) if c.get("id") == ch_id), None)
+        if not target or not target.get("managed"):
+            return {"ok": False, "error": "仅托管代理通道支持移除节点"}
+
+        rt_dir = runtime_dir or config.RUNTIME_DIR
+        cfg_path = _resolve_channel_yaml_path(target, rt_dir)
+        if not cfg_path.is_file():
+            return {"ok": False, "error": "通道配置文件不存在"}
+
+        cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) or {}
+        proxies = [p for p in (cfg.get("proxies") or []) if isinstance(p, dict) and p.get("name")]
+        if not any(str(p.get("name") or "").strip() == target_node for p in proxies):
+            return {"ok": False, "error": f"未在通道配置中找到节点：{target_node}"}
+        if len(proxies) <= 1:
+            return {"ok": False, "error": "通道至少需要保留 1 条节点，无法移除最后一条"}
+
+        if engine is not None:
+            ch_snap = ((engine.get_snapshot().get("channels") or {}).get(ch_id) or {})
+            cur_node = str(ch_snap.get("current_node") or "").strip()
+            is_killed = bool(ch_snap.get("killed"))
+            if cur_node == target_node and not is_killed:
+                return {"ok": False, "error": "该节点正在使用中，请先切换到其他节点后再移除"}
+
+        new_proxies = [p for p in proxies if str(p.get("name") or "").strip() != target_node]
+        new_names = [str(p["name"]) for p in new_proxies]
+        cfg["proxies"] = new_proxies
+        groups = cfg.get("proxy-groups") or []
+        if groups and isinstance(groups[0], dict):
+            kept_group_names = [
+                str(n) for n in (groups[0].get("proxies") or []) if str(n).strip() != target_node
+            ]
+            groups[0]["proxies"] = kept_group_names or new_names
+        else:
+            group = str(target.get("group") or ch_id.upper())
+            cfg["proxy-groups"] = [{"name": group, "type": "select", "proxies": new_names}]
+
+        clash_client.ensure_mihomo_stability_options(cfg)
+        clash_client.ensure_anthropic_block_rules(cfg)
+        shutil.copy2(cfg_path, cfg_path.with_suffix(".yaml.bak"))
+        cfg_path.write_text(yaml.safe_dump(cfg, allow_unicode=True, sort_keys=False), encoding="utf-8")
+
+        tags = target.get("node_tags")
+        if isinstance(tags, dict) and target_node in tags:
+            tags = dict(tags)
+            tags.pop(target_node, None)
+            if tags:
+                target["node_tags"] = tags
+            else:
+                target.pop("node_tags", None)
+            save_raw_config(raw, config_file)
+
+        ctrl_port = int(target.get("ctrl_port") or 0)
+        if reload_running and ctrl_port and is_port_listening(ctrl_port):
+            try:
+                reload_fn(ctrl_port, cfg_path)
+            except Exception:
+                pass
+        if engine is not None:
+            engine.reload_from_config()
+
+        config.append_log(f"已从通道「{target.get('label', ch_id)}」移除节点：{target_node}")
+        return {
+            "ok": True,
+            "removed": target_node,
+            "remaining": len(new_proxies),
+            "message": f"已从通道移除节点：{target_node}",
         }
 
 

@@ -243,6 +243,24 @@ def make_handler(engine: GuardEngine):
                         exclude_any=body.get("exclude_any") or [],
                     )
                     self._send_json(res, 200 if res.get("ok") else 400)
+                elif path == "/api/subscriptions/probe-node":
+                    body = self._read_body()
+                    res = config_manager.probe_subscription_proxy(
+                        sub_ref=str(body.get("sub_ref") or ""),
+                        node_name=str(body.get("name") or ""),
+                        include_ai=bool(body.get("include_ai", True)),
+                    )
+                    self._send_json(res, 200 if res.get("ok") else 400)
+                elif path == "/api/subscriptions/delay":
+                    body = self._read_body()
+                    names = body.get("names")
+                    if names is not None and not isinstance(names, list):
+                        return self._send_json({"ok": False, "error": "names 参数无效"}, 400)
+                    res = config_manager.test_subscription_proxies_delay(
+                        sub_ref=str(body.get("sub_ref") or ""),
+                        node_names=names,
+                    )
+                    self._send_json(res, 200 if res.get("ok") else 400)
                 elif path == "/api/proxy/parse":
                     body = self._read_body()
                     try:
@@ -288,9 +306,42 @@ def make_handler(engine: GuardEngine):
                     body = self._read_body()
                     node_name = str(body.get("name") or "").strip()
                     force_iso = bool(body.get("force_isolated", False))
+                    include_ai = bool(body.get("include_ai", False))
                     if not node_name:
                         return self._send_json({"ok": False, "error": "缺少节点名称"}, 400)
-                    res = engine.probe_node(ch_id, node_name, force_isolated=force_iso)
+                    res = engine.probe_node(
+                        ch_id, node_name, force_isolated=force_iso, include_ai=include_ai
+                    )
+                    self._send_json(res, 200 if res.get("ok") else 400)
+                elif path.startswith("/api/channel/") and path.endswith("/batch-probe/stop"):
+                    ch_id = urllib.parse.unquote(path.split("/")[3])
+                    if ch_id not in CHANNELS or not CHANNELS[ch_id].get("managed"):
+                        return self._send_json({"ok": False, "error": "未知或不可控通道"}, 404)
+                    res = engine.stop_channel_batch_probe(ch_id)
+                    self._send_json(res, 200 if res.get("ok") else 400)
+                elif path.startswith("/api/channel/") and path.endswith("/batch-probe"):
+                    ch_id = urllib.parse.unquote(path.split("/")[3])
+                    if ch_id not in CHANNELS or not CHANNELS[ch_id].get("managed"):
+                        return self._send_json({"ok": False, "error": "未知或不可控通道"}, 404)
+                    body = self._read_body()
+                    auto_tag = bool(body.get("auto_tag", True))
+                    overwrite_manual = bool(body.get("overwrite_manual_tags", False))
+                    res = engine.start_channel_batch_probe(
+                        ch_id,
+                        include_ai=True,
+                        auto_tag=auto_tag,
+                        overwrite_manual_tags=overwrite_manual,
+                        interval_sec=1.5,
+                        tag_writer_fn=lambda cid, n, text, level, source="auto", skip_if_manual=True: config_manager.set_channel_node_tag(
+                            cid,
+                            n,
+                            text=text,
+                            level=level,
+                            source=source,
+                            skip_if_manual=skip_if_manual,
+                            engine=engine,
+                        ),
+                    )
                     self._send_json(res, 200 if res.get("ok") else 400)
                 elif path.startswith("/api/channel/") and path.endswith("/switch"):
                     ch_id = urllib.parse.unquote(path.split("/")[3])
@@ -303,6 +354,21 @@ def make_handler(engine: GuardEngine):
                         return self._send_json({"error": "缺少节点名称"}, 400)
                     res = engine.manual_switch(ch_id, node_name, lock_new_ip=lock_new)
                     self._send_json(res)
+                elif path.startswith("/api/channel/") and path.endswith("/remove-node"):
+                    ch_id = urllib.parse.unquote(path.split("/")[3])
+                    if ch_id not in CHANNELS or not CHANNELS[ch_id].get("managed"):
+                        return self._send_json({"ok": False, "error": "未知或不可控通道"}, 404)
+                    body = self._read_body()
+                    node_name = str(body.get("name") or "").strip()
+                    res = config_manager.remove_channel_node(ch_id, node_name, engine=engine)
+                    if res.get("ok"):
+                        ch_snap = (engine.get_snapshot().get("channels") or {}).get(ch_id) or {}
+                        if ch_snap.get("listening") and not ch_snap.get("killed"):
+                            try:
+                                engine.check_channel(ch_id)
+                            except Exception:
+                                pass
+                    self._send_json(res, 200 if res.get("ok") else 400)
                 elif path.startswith("/api/channel/") and path.endswith("/node-tag"):
                     ch_id = urllib.parse.unquote(path.split("/")[3])
                     body = self._read_body()

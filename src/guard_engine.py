@@ -21,6 +21,7 @@ from .config import (
     STATE_FILE,
     append_log,
 )
+from .core import ai_probe
 from .core.network import is_port_listening
 from .core.process_control import default_respawn_mihomo, probe_single_node_isolated, stop_channel_mihomo
 
@@ -220,7 +221,8 @@ class GuardEngine:
         test_delay_fn: Callable[[int, str], int] = clash_client.test_node_delay,
         respawn_fn: Callable[[str, Optional[str]], bool] = default_respawn_mihomo,
         stop_channel_fn: Optional[Callable[[str, Path], bool]] = None,
-        probe_node_fn: Optional[Callable[[str, str], dict]] = None,
+        probe_node_fn: Optional[Callable[..., dict]] = None,
+        ai_probe_fn: Optional[Callable[..., dict]] = None,
         sleep_fn: Callable[[float], None] = time.sleep,
         log_fn: Callable[[str], None] = append_log,
         max_fails_before_rescue: Optional[int] = None,
@@ -236,6 +238,7 @@ class GuardEngine:
         self._respawn = respawn_fn
         self._stop_channel = stop_channel_fn
         self._probe_node = probe_node_fn or probe_single_node_isolated
+        self._ai_probe_fn = ai_probe_fn or ai_probe.run_ai_probe_via_port
         self._sleep = sleep_fn
         self._log = log_fn
         self._max_fails_before_rescue = max(
@@ -251,6 +254,15 @@ class GuardEngine:
         self._fail_counts = {cid: 0 for cid, c in self.channels.items() if c.get("managed")}
         self._snapshots: dict[str, dict] = {}
         self._node_probe_cache: dict[str, dict[str, dict]] = {}
+        self._batch_probe_jobs: dict[str, dict] = {}
+        self._batch_probe_stops: dict[str, threading.Event] = {}
+        persisted_probes = self._persistent.get("node_probes") or {}
+        if isinstance(persisted_probes, dict):
+            for cid, bucket in persisted_probes.items():
+                if isinstance(bucket, dict):
+                    self._node_probe_cache[str(cid)] = {
+                        str(n): dict(v) for n, v in bucket.items() if isinstance(v, dict)
+                    }
         self._events: list[dict] = []
         self._last_checked_at: Optional[str] = None
         self._init_default_snapshots()
@@ -321,6 +333,9 @@ class GuardEngine:
         with self._lock:
             bucket = self._node_probe_cache.setdefault(ch_id, {})
             bucket[node_name] = dict(result)
+            persisted_bucket = self._persistent.setdefault("node_probes", {}).setdefault(ch_id, {})
+            persisted_bucket[node_name] = dict(result)
+            self._save_state()
             if ch_id in self._snapshots:
                 self._snapshots[ch_id]["node_probes"] = {k: dict(v) for k, v in bucket.items()}
 
@@ -351,7 +366,8 @@ class GuardEngine:
                     "listening": False,
                     "current_node": saved.get("last_node") or "",
                     "nodes": self._fallback_nodes(cid),
-                    "node_probes": {},
+                    "node_probes": self._get_node_probes_copy(cid),
+                    "batch_probe": self.get_batch_probe_status(cid),
                     "delay_ms": -1,
                     "actual_ip": None,
                     "ip_info": saved.get("last_ip_info") or {},
@@ -396,6 +412,8 @@ class GuardEngine:
                     if not isinstance(timers, dict):
                         timers = {}
                     data["account_timers"] = timers
+                    if not isinstance(data.get("node_probes"), dict):
+                        data["node_probes"] = {}
                     return data
             except Exception:
                 pass
@@ -413,6 +431,7 @@ class GuardEngine:
             "ip_history": [],
             "account_notes": {aid: "" for aid in chrome_ids},
             "account_timers": {},
+            "node_probes": {},
         }
 
     def _save_state(self) -> None:
@@ -1006,8 +1025,14 @@ class GuardEngine:
             "block_kind": "ip_diff",
         }
 
-    def probe_node(self, ch_id: str, node_name: str, force_isolated: bool = False) -> dict:
-        """探测指定节点的延迟与真实出口 IP（非当前节点/熔断状态自动走独立隔离探针）。"""
+    def probe_node(
+        self,
+        ch_id: str,
+        node_name: str,
+        force_isolated: bool = False,
+        include_ai: bool = False,
+    ) -> dict:
+        """探测指定节点的延迟与真实出口 IP（可选同步体检 AI 解锁与长连接稳态）。"""
         if ch_id not in self.channels or not self.channels[ch_id].get("managed"):
             return {"ok": False, "error": "未知或不可控通道"}
         target_node = str(node_name or "").strip()
@@ -1018,10 +1043,12 @@ class GuardEngine:
         with self._lock:
             ch_state = dict((self._persistent.get("channels") or {}).get(ch_id) or {})
             snap = dict(self._snapshots.get(ch_id) or {})
+            prev_probe = dict((self._node_probe_cache.get(ch_id) or {}).get(target_node) or {})
         is_killed = bool(ch_state.get("killed"))
         listening = bool(snap.get("listening"))
         current_node = str(snap.get("current_node") or ch_state.get("last_node") or "")
 
+        ai_res = None
         if not force_isolated and not is_killed and listening and current_node == target_node:
             try:
                 delay_ms = int(self._test_delay(ch["ctrl_port"], target_node))
@@ -1031,16 +1058,47 @@ class GuardEngine:
                 ip_info = self._get_exit_ip(ch["port"]) or {}
             except Exception:
                 ip_info = {}
+            assessment = self.assess_node_probe(ch_id, ip_info, ch_state)
+            if include_ai:
+                if ip_info.get("ip") or delay_ms > 0:
+                    try:
+                        ai_res = self._ai_probe_fn(ch["port"], ip_info=ip_info, assessment=assessment)
+                    except TypeError:
+                        ai_res = self._ai_probe_fn(ch["port"])
+                else:
+                    ai_res = ai_probe.make_unreachable_ai_probe(ip_info=ip_info, assessment=assessment)
             isolated = False
         else:
-            raw = self._probe_node(ch_id, target_node) or {}
+            if include_ai:
+                try:
+                    raw = self._probe_node(ch_id, target_node, include_ai=True) or {}
+                except TypeError:
+                    raw = self._probe_node(ch_id, target_node) or {}
+            else:
+                raw = self._probe_node(ch_id, target_node) or {}
             if not raw.get("ok"):
                 return {"ok": False, "error": raw.get("error") or "隔离探测失败"}
             delay_ms = int(raw.get("delay_ms", -1))
             ip_info = raw.get("ip_info") or {}
+            assessment = self.assess_node_probe(ch_id, ip_info, ch_state)
+            if include_ai:
+                raw_ai = raw.get("ai_probe")
+                if isinstance(raw_ai, dict) and raw_ai.get("services"):
+                    refined = ai_probe.summarize_ai_probe(
+                        raw_ai.get("services") or {},
+                        raw_ai.get("stability") or {},
+                        ip_info=ip_info,
+                        assessment=assessment,
+                    )
+                    ai_res = {
+                        "services": raw_ai.get("services") or {},
+                        "stability": raw_ai.get("stability") or {},
+                        **refined,
+                    }
+                else:
+                    ai_res = ai_probe.make_unreachable_ai_probe(ip_info=ip_info, assessment=assessment)
             isolated = True
 
-        assessment = self.assess_node_probe(ch_id, ip_info, ch_state)
         result = {
             "ok": True,
             "channel": ch_id,
@@ -1056,8 +1114,152 @@ class GuardEngine:
             "assessment": assessment,
             "probed_at": datetime.now().strftime("%H:%M:%S"),
         }
+        if include_ai and ai_res is not None:
+            result["ai_probe"] = ai_res
+        elif not include_ai and isinstance(prev_probe.get("ai_probe"), dict) and prev_probe.get("ip") == result["ip"]:
+            result["ai_probe"] = prev_probe["ai_probe"]
         self._record_node_probe(ch_id, target_node, result)
         return result
+
+    def get_batch_probe_status(self, ch_id: str) -> dict:
+        """返回指定通道批量体检任务当前进度状态。"""
+        with self._lock:
+            job = self._batch_probe_jobs.get(ch_id)
+            if not job:
+                return {
+                    "running": False,
+                    "done": 0,
+                    "total": 0,
+                    "current_node": "",
+                    "stopped": False,
+                    "auto_tag": False,
+                    "tagged_count": 0,
+                    "skipped_manual_count": 0,
+                    "error_count": 0,
+                    "started_at": "",
+                    "finished_at": "",
+                }
+            return dict(job)
+
+    def start_channel_batch_probe(
+        self,
+        ch_id: str,
+        include_ai: bool = True,
+        auto_tag: bool = False,
+        overwrite_manual_tags: bool = False,
+        interval_sec: float = 1.5,
+        tag_writer_fn: Optional[Callable[..., dict]] = None,
+    ) -> dict:
+        """启动通道逐条低频串行批量体检（温和间隔防限流，支持随时中止）。"""
+        if ch_id not in self.channels or not self.channels[ch_id].get("managed"):
+            return {"ok": False, "error": "未知或不可控通道"}
+        with self._lock:
+            existing = self._batch_probe_jobs.get(ch_id)
+            if existing and existing.get("running"):
+                return {"ok": False, "error": "该通道批量体检正在进行中", "batch_probe": dict(existing)}
+            nodes = list((self._snapshots.get(ch_id) or {}).get("nodes") or [])
+            if not nodes:
+                nodes = self._fallback_nodes(ch_id)
+            if not nodes:
+                return {"ok": False, "error": "当前通道暂无可探测节点"}
+
+            stop_ev = threading.Event()
+            self._batch_probe_stops[ch_id] = stop_ev
+            job = {
+                "running": True,
+                "done": 0,
+                "total": len(nodes),
+                "current_node": nodes[0],
+                "stopped": False,
+                "auto_tag": bool(auto_tag),
+                "tagged_count": 0,
+                "skipped_manual_count": 0,
+                "error_count": 0,
+                "started_at": datetime.now().strftime("%H:%M:%S"),
+                "finished_at": "",
+            }
+            self._batch_probe_jobs[ch_id] = job
+            if ch_id in self._snapshots:
+                self._snapshots[ch_id]["batch_probe"] = dict(job)
+
+        def _worker() -> None:
+            gap = max(0.0, float(interval_sec))
+            for idx, node_name in enumerate(nodes):
+                if stop_ev.is_set():
+                    with self._lock:
+                        job["stopped"] = True
+                    break
+                with self._lock:
+                    job["current_node"] = node_name
+                    if ch_id in self._snapshots:
+                        self._snapshots[ch_id]["batch_probe"] = dict(job)
+                try:
+                    res = self.probe_node(ch_id, node_name, include_ai=include_ai)
+                    if not res.get("ok"):
+                        with self._lock:
+                            job["error_count"] += 1
+                    elif auto_tag and tag_writer_fn is not None:
+                        suggested = ((res.get("ai_probe") or {}).get("suggested_tag") or {})
+                        stxt = str(suggested.get("text") or "").strip()
+                        slvl = str(suggested.get("level") or "info").strip()
+                        if stxt:
+                            try:
+                                tr = tag_writer_fn(
+                                    ch_id,
+                                    node_name,
+                                    text=stxt,
+                                    level=slvl,
+                                    source="auto",
+                                    skip_if_manual=not overwrite_manual_tags,
+                                ) or {}
+                                with self._lock:
+                                    if tr.get("skipped"):
+                                        job["skipped_manual_count"] += 1
+                                    elif tr.get("ok"):
+                                        job["tagged_count"] += 1
+                            except Exception:
+                                pass
+                except Exception:
+                    with self._lock:
+                        job["error_count"] += 1
+                with self._lock:
+                    job["done"] = idx + 1
+                    if ch_id in self._snapshots:
+                        self._snapshots[ch_id]["batch_probe"] = dict(job)
+                if idx + 1 < len(nodes) and gap > 0:
+                    if stop_ev.wait(gap):
+                        with self._lock:
+                            job["stopped"] = True
+                        break
+            with self._lock:
+                job["running"] = False
+                job["current_node"] = ""
+                job["finished_at"] = datetime.now().strftime("%H:%M:%S")
+                if ch_id in self._snapshots:
+                    self._snapshots[ch_id]["batch_probe"] = dict(job)
+            label = self.channels.get(ch_id, {}).get("label", ch_id)
+            tail = "（已手动中止）" if job["stopped"] else ""
+            self._add_event(
+                "info",
+                ch_id,
+                f"{label}批量 AI 体检结束：完成 {job['done']}/{job['total']} 条{tail}",
+            )
+
+        t = threading.Thread(target=_worker, name=f"BatchProbe-{ch_id}", daemon=True)
+        t.start()
+        return {"ok": True, "batch_probe": dict(job)}
+
+    def stop_channel_batch_probe(self, ch_id: str) -> dict:
+        """请求中止指定通道正在进行的批量体检任务。"""
+        with self._lock:
+            stop_ev = self._batch_probe_stops.get(ch_id)
+            job = self._batch_probe_jobs.get(ch_id)
+            if stop_ev is not None:
+                stop_ev.set()
+            if job and job.get("running"):
+                job["stopped"] = True
+            status_copy = dict(job) if job else self.get_batch_probe_status(ch_id)
+        return {"ok": True, "batch_probe": status_copy}
 
     def manual_switch(self, ch_id: str, node_name: str, lock_new_ip: bool = False) -> dict:
         """人工手动切换节点；若 lock_new_ip=True，则同步把新出口 IP 设为锁定基准。"""
@@ -1418,6 +1620,7 @@ class GuardEngine:
                 if c.get("status") == "warning" and overall == "ok":
                     overall = "warning"
                 continue
+            c["batch_probe"] = self.get_batch_probe_status(cid)
             st = c.get("status", "unknown")
             if st in ("alert", "ip_drift"):
                 overall = "alert"
