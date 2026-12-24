@@ -40,7 +40,7 @@ STATE_FILE = BASE_DIR / "state.json"
 MANAGED_APPS_FILE = RUNTIME_DIR / "managed_apps.json"
 LOG_FILE = LOGS_DIR / "guard.log"
 
-APP_VERSION = "1.4.0"
+APP_VERSION = "1.5.0"
 GITHUB_REPO = "AllenHel/RouteDeck"
 GITHUB_RELEASES_URL = f"https://github.com/{GITHUB_REPO}/releases"
 UPDATE_CHECK_TTL_SEC = 6 * 3600
