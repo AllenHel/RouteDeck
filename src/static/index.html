@@ -912,12 +912,13 @@
     <div class="nd-risk-warn" style="margin-bottom:12px;">
       ⚠️ <strong>日常推荐点单个节点测试。</strong>批量全测虽已改为逐条低频排队（每条间隔约 1.5 秒、随时可中止），但若同出口 IP 挂了多条中转线，或几分钟内反复连点全扫，仍可能触发目标网站的人机验证或限流（不携带登录态，不会封号，但短期内浏览 AI 网页可能多弹一次验证）。
     </div>
-    <p id="bp-modal-desc" style="font-size:12.5px;color:#cbd5e1;margin-bottom:12px;"></p>
+    <p id="bp-modal-desc" style="font-size:12.5px;color:#cbd5e1;margin-bottom:8px;"></p>
+    <div id="bp-modal-scope" style="font-size:11.5px;color:var(--muted);line-height:1.5;margin-bottom:12px;"></div>
     <label class="chk-label" style="margin-bottom:8px;">
-      <input type="checkbox" id="bp-auto-tag" checked>
+      <input type="checkbox" id="bp-auto-tag" checked onchange="syncBatchProbeTagOptions()">
       <span>测完自动写入 AI 推荐标签（默认保护手动标签不被覆盖）</span>
     </label>
-    <label class="chk-label" style="margin-bottom:14px;">
+    <label class="chk-label" id="bp-overwrite-label" style="margin-bottom:14px;">
       <input type="checkbox" id="bp-overwrite-manual">
       <span>同时覆盖已有的手动标签（谨慎勾选）</span>
     </label>
@@ -1820,6 +1821,20 @@ function syncBatchPollTimer() {
   }
 }
 
+function syncBatchProbeTagOptions() {
+  const autoCb = document.getElementById("bp-auto-tag");
+  const overCb = document.getElementById("bp-overwrite-manual");
+  const overLbl = document.getElementById("bp-overwrite-label");
+  if (!autoCb || !overCb) return;
+  const enabled = Boolean(autoCb.checked);
+  if (!enabled) overCb.checked = false;
+  overCb.disabled = !enabled;
+  if (overLbl) {
+    overLbl.style.opacity = enabled ? "1" : "0.45";
+    overLbl.style.cursor = enabled ? "pointer" : "not-allowed";
+  }
+}
+
 function openBatchProbeModal(chId) {
   const ch = ((state && state.channels) || {})[chId] || {};
   pendingBatchChannel = chId;
@@ -1827,8 +1842,14 @@ function openBatchProbeModal(chId) {
   document.getElementById("bp-modal-title").textContent = `「${ch.label || chId}」一键 AI 体检（慎用）`;
   document.getElementById("bp-modal-desc").textContent =
     `即将逐条测试该通道共 ${total} 条节点的 IP 纯净度、Gemini/ChatGPT 解锁与长连接稳态（预计耗时约 ${Math.max(1, Math.round(total * 5 / 60))} 分钟，可随时中止）。`;
+  const scopeEl = document.getElementById("bp-modal-scope");
+  if (scopeEl) {
+    scopeEl.textContent =
+      `请求明细：每条节点约发 10 次匿名请求（延迟与出口 IP 查询约 2 次、Gemini 网页与 API 共 2 次、ChatGPT 网页与 OpenAI API 共 3 次、Google 连通稳态 3 轮；本次共约 ${total * 10} 次请求）。不携带任何登录态或 API 密钥，且不探测 Anthropic / Claude 域名。`;
+  }
   document.getElementById("bp-auto-tag").checked = true;
   document.getElementById("bp-overwrite-manual").checked = false;
+  syncBatchProbeTagOptions();
   document.getElementById("batch-probe-modal").classList.add("show");
 }
 
@@ -1841,7 +1862,7 @@ async function confirmBatchProbe() {
   if (!pendingBatchChannel) return;
   const chId = pendingBatchChannel;
   const autoTag = Boolean(document.getElementById("bp-auto-tag").checked);
-  const overwriteManual = Boolean(document.getElementById("bp-overwrite-manual").checked);
+  const overwriteManual = autoTag && Boolean(document.getElementById("bp-overwrite-manual").checked);
   const btn = document.getElementById("bp-confirm-btn");
   btn.disabled = true; btn.textContent = "启动中...";
   try {
@@ -2443,7 +2464,7 @@ function renderNodeDetailModal() {
 
   const probeBox = document.getElementById("nd-probe-box");
   const btnText = isProbing
-    ? (isCur && !isKilled && chObj.listening ? "全面体检中（IP + AI + 稳态）..." : "独立隔离体检中（约 4~8 秒）...")
+    ? "独立隔离体检中（约 4~8 秒）..."
     : (probe && probe.ai_probe ? "重新全面体检（IP + AI + 稳态）" : "🔍 全面体检（IP纯净度 + AI解锁 + 稳态）");
 
   let probeBody = "";
@@ -2498,6 +2519,9 @@ function renderNodeDetailModal() {
   probeBox.innerHTML = `
     ${probeBody}
     <button type="button" id="modal-probe-btn" onclick="probeNodeInModal()" ${isProbing ? "disabled" : ""} style="width:100%;">${esc(btnText)}</button>
+    <div style="font-size:11px;color:var(--muted);line-height:1.45;margin-top:6px;">
+      每次全面体检约发 10 次匿名请求：延迟与出口 IP 查询（约 2 次）、Gemini 网页与 API（2 次）、ChatGPT 网页与 OpenAI API（3 次）、Google 连通稳态（3 次），不携带账号凭据。
+    </div>
   `;
 
   const riskEl = document.getElementById("modal-risk-warn");
@@ -3587,6 +3611,9 @@ function renderSubProbeModal() {
   document.getElementById("sp-probe-box").innerHTML = `
     ${body}
     <button type="button" onclick="runSubNodeProbe()" ${isProbing ? "disabled" : ""} style="width:100%;">${esc(btnTxt)}</button>
+    <div style="font-size:11px;color:var(--muted);line-height:1.45;margin-top:6px;">
+      每次全面体检约发 10 次匿名请求：延迟与出口 IP 查询（约 2 次）、Gemini 网页与 API（2 次）、ChatGPT 网页与 OpenAI API（3 次）、Google 连通稳态（3 次），不携带账号凭据。
+    </div>
   `;
 }
 

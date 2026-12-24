@@ -248,6 +248,79 @@ def set_channel_node_tag(
         }
 
 
+def set_channel_node_tags_batch(
+    ch_id: str,
+    items: list[dict],
+    source: str = "auto",
+    skip_if_manual: bool = True,
+    engine=None,
+    config_file: Optional[Path] = None,
+) -> dict:
+    """批量写入托管通道节点标签，单次读盘/写盘以减少批量体检期间的重复 IO。"""
+    with _MGR_LOCK:
+        raw = _load_editable_raw_config(config_file)
+        channels_list = raw.setdefault("channels", [])
+        target = next((c for c in channels_list if c.get("id") == ch_id), None)
+        if not target:
+            return {"ok": False, "error": "未找到该节点通道"}
+        if not target.get("managed"):
+            return {"ok": False, "error": "仅托管代理通道支持节点标注"}
+
+        tags = target.get("node_tags")
+        tags = dict(tags) if isinstance(tags, dict) else {}
+        src_norm = str(source or "auto").strip().lower()
+        tagged_count = 0
+        skipped_manual_count = 0
+        changed = False
+
+        for item in (items or []):
+            if not isinstance(item, dict):
+                continue
+            clean_node = str(item.get("name") or "").strip()
+            clean_text = str(item.get("text") or "").strip()[:32]
+            if not clean_node or not clean_text:
+                continue
+            clean_level = str(item.get("level") or "info").strip().lower()
+            if clean_level not in _VALID_NODE_TAG_LEVELS:
+                clean_level = "info"
+
+            existing = tags.get(clean_node)
+            if skip_if_manual:
+                if isinstance(existing, dict):
+                    ex_text = str(existing.get("text") or "").strip()
+                    ex_source = str(existing.get("source") or "manual").strip().lower()
+                    if ex_text and ex_source != "auto":
+                        skipped_manual_count += 1
+                        continue
+                elif isinstance(existing, str) and existing.strip():
+                    skipped_manual_count += 1
+                    continue
+
+            entry = {"text": clean_text, "level": clean_level}
+            if src_norm == "auto":
+                entry["source"] = "auto"
+            if tags.get(clean_node) != entry:
+                tags[clean_node] = entry
+                changed = True
+            tagged_count += 1
+
+        if changed:
+            if tags:
+                target["node_tags"] = tags
+            else:
+                target.pop("node_tags", None)
+            save_raw_config(raw, config_file)
+            if engine is not None:
+                engine.reload_from_config()
+
+        return {
+            "ok": True,
+            "tagged_count": tagged_count,
+            "skipped_manual_count": skipped_manual_count,
+            "changed": changed,
+        }
+
+
 def get_sanitized_channel_config(ch_id: str) -> Optional[dict]:
     """获取指定通道的脱敏配置（绝不返回代理密码明文）。"""
     raw = _load_editable_raw_config()
@@ -720,8 +793,9 @@ def remove_channel_node(
     config_file: Optional[Path] = None,
     runtime_dir: Optional[Path] = None,
     reload_fn: Callable[[int, Path], bool] = clash_client.reload_config,
+    port_check_fn: Callable[[int], bool] = is_port_listening,
 ) -> dict:
-    """安全移除托管通道中的单条非在用废节点（禁止删最后一条或当前在用节点）。"""
+    """安全移除托管通道中的单条非在用废节点（多策略组同步清理，重载失败自动回滚）。"""
     with _MGR_LOCK:
         target_node = str(node_name or "").strip()
         if not target_node:
@@ -753,20 +827,47 @@ def remove_channel_node(
         new_proxies = [p for p in proxies if str(p.get("name") or "").strip() != target_node]
         new_names = [str(p["name"]) for p in new_proxies]
         cfg["proxies"] = new_proxies
-        groups = cfg.get("proxy-groups") or []
-        if groups and isinstance(groups[0], dict):
-            kept_group_names = [
-                str(n) for n in (groups[0].get("proxies") or []) if str(n).strip() != target_node
-            ]
-            groups[0]["proxies"] = kept_group_names or new_names
+        groups = cfg.get("proxy-groups")
+        if isinstance(groups, list) and groups:
+            for grp in groups:
+                if not isinstance(grp, dict):
+                    continue
+                if isinstance(grp.get("proxies"), list):
+                    kept_group_names = [
+                        str(n) for n in grp["proxies"] if str(n).strip() != target_node
+                    ]
+                    grp["proxies"] = kept_group_names if kept_group_names else list(new_names)
         else:
             group = str(target.get("group") or ch_id.upper())
-            cfg["proxy-groups"] = [{"name": group, "type": "select", "proxies": new_names}]
+            cfg["proxy-groups"] = [{"name": group, "type": "select", "proxies": list(new_names)}]
 
         clash_client.ensure_mihomo_stability_options(cfg)
         clash_client.ensure_anthropic_block_rules(cfg)
-        shutil.copy2(cfg_path, cfg_path.with_suffix(".yaml.bak"))
+        bak_path = cfg_path.with_suffix(".yaml.bak")
+        shutil.copy2(cfg_path, bak_path)
         cfg_path.write_text(yaml.safe_dump(cfg, allow_unicode=True, sort_keys=False), encoding="utf-8")
+
+        ctrl_port = int(target.get("ctrl_port") or 0)
+        if reload_running and ctrl_port and port_check_fn(ctrl_port):
+            apply_ok = True
+            apply_err = ""
+            try:
+                apply_ok = bool(reload_fn(ctrl_port, cfg_path))
+                if not apply_ok:
+                    apply_err = "控制接口拒绝重载该配置"
+            except Exception as exc:
+                apply_ok = False
+                apply_err = str(exc)
+
+            if not apply_ok:
+                if bak_path.is_file():
+                    shutil.copy2(bak_path, cfg_path)
+                if engine is not None:
+                    engine.reload_from_config()
+                return {
+                    "ok": False,
+                    "error": f"底层代理重载失败，已自动回滚到移除前配置：{apply_err}",
+                }
 
         tags = target.get("node_tags")
         if isinstance(tags, dict) and target_node in tags:
@@ -778,13 +879,9 @@ def remove_channel_node(
                 target.pop("node_tags", None)
             save_raw_config(raw, config_file)
 
-        ctrl_port = int(target.get("ctrl_port") or 0)
-        if reload_running and ctrl_port and is_port_listening(ctrl_port):
-            try:
-                reload_fn(ctrl_port, cfg_path)
-            except Exception:
-                pass
         if engine is not None:
+            if hasattr(engine, "prune_channel_node"):
+                engine.prune_channel_node(ch_id, target_node)
             engine.reload_from_config()
 
         config.append_log(f"已从通道「{target.get('label', ch_id)}」移除节点：{target_node}")

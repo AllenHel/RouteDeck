@@ -332,11 +332,9 @@ def make_handler(engine: GuardEngine):
                         auto_tag=auto_tag,
                         overwrite_manual_tags=overwrite_manual,
                         interval_sec=1.5,
-                        tag_writer_fn=lambda cid, n, text, level, source="auto", skip_if_manual=True: config_manager.set_channel_node_tag(
+                        batch_tag_writer_fn=lambda cid, items, source="auto", skip_if_manual=True: config_manager.set_channel_node_tags_batch(
                             cid,
-                            n,
-                            text=text,
-                            level=level,
+                            items,
                             source=source,
                             skip_if_manual=skip_if_manual,
                             engine=engine,

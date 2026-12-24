@@ -49,6 +49,58 @@ _DATACENTER_KEYWORDS: tuple[str, ...] = (
     "zenlayer",
 )
 
+_RESIDENTIAL_ISP_KEYWORDS: tuple[str, ...] = (
+    "biglobe",
+    "so-net",
+    "sony network",
+    "ocn",
+    "plala",
+    "asahi-net",
+    "nifty",
+    "softbank bb",
+    "kddi",
+    "au one net",
+    "j:com",
+    "nuro",
+    "rakuten",
+    "comcast",
+    "xfinity",
+    "verizon fios",
+    "charter",
+    "spectrum",
+    "cox communications",
+    "at&t services",
+    "frontier communications",
+    "t-mobile",
+    "bt group",
+    "virgin media",
+    "sky broadband",
+    "hkt",
+    "pccw",
+    "chunghwa",
+    "singtel",
+    "starhub",
+    "bell canada",
+    "rogers",
+    "telus",
+    "telstra",
+    "optus",
+    "deutsche telekom",
+    "vodafone",
+    "swisscom",
+)
+
+_GEMINI_API_AUTH_MARKERS: tuple[str, ...] = (
+    "api_key_invalid",
+    "api_key_missing",
+    "api key not valid",
+    "api key is missing",
+    "missing an api key",
+    "valid api key",
+    "unregistered callers",
+    "unauthenticated",
+)
+
 _MAX_BODY_BYTES = 24576
 
 
@@ -232,6 +284,9 @@ def _probe_gemini_api(
         "user location is not supported" in body_low
         or "not supported for the api use" in body_low
         or "location is not supported" in body_low
+        or "region is not supported" in body_low
+        or "country is not supported" in body_low
+        or "not available in your country" in body_low
     ):
         return {
             "name": "Google AI Studio / API",
@@ -250,8 +305,8 @@ def _probe_gemini_api(
             "latency_ms": latency_ms,
             "detail": "触发 API 频率限制 (429)",
         }
-    auth_markers = ("api_key", "api key", "unauthenticated", "permission_denied", "missing", "invalid")
-    if status_code == 200 or (status_code in (400, 401, 403) and any(m in body_low for m in auth_markers)):
+    is_auth_json = any(m in body_low for m in _GEMINI_API_AUTH_MARKERS)
+    if status_code == 200 or (status_code in (400, 401, 403) and is_auth_json):
         return {
             "name": "Google AI Studio / API",
             "status": "ok",
@@ -590,7 +645,11 @@ def classify_ip_purity(ip_info: Optional[dict], assessment: Optional[dict] = Non
             "label": "机房/云商 IP（高风险）",
             "detail": f"检测到机房或云商特征（{display_org or 'hosting=true'}），易触发 AI 风控或验证",
         }
-    if assess.get("residential_ok") is True and block_kind not in ("country",):
+    if "residential_verified" in assess:
+        verified_residential = assess.get("residential_verified") is True
+    else:
+        verified_residential = assess.get("residential_ok") is True
+    if verified_residential and block_kind not in ("country",):
         return {
             "level": "ok",
             "kind": "residential",
@@ -604,12 +663,19 @@ def classify_ip_purity(ip_info: Optional[dict], assessment: Optional[dict] = Non
             "label": "带代理标记 IP",
             "detail": "归属地库标记存在代理特征，AI 网页可能较易弹人机验证",
         }
+    if any(k in combined_low for k in _RESIDENTIAL_ISP_KEYWORDS):
+        return {
+            "level": "ok",
+            "kind": "residential",
+            "label": "常见住宅宽带",
+            "detail": f"运营商命中常见住宅宽带特征（{display_org}），未检出机房/代理标记",
+        }
     if display_org:
         return {
             "level": "warn",
             "kind": "isp",
             "label": "普通宽带/待核实",
-            "detail": f"运营商：{display_org}（暂未命中真家宽或机房黑名单）",
+            "detail": f"运营商：{display_org}（非机房黑名单，但尚未经真家宽白名单核验）",
         }
     return {
         "level": "warn",

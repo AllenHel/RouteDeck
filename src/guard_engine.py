@@ -329,15 +329,52 @@ class GuardEngine:
         with self._lock:
             return {k: dict(v) for k, v in (self._node_probe_cache.get(ch_id) or {}).items()}
 
-    def _record_node_probe(self, ch_id: str, node_name: str, result: dict) -> None:
+    def _record_node_probe(
+        self,
+        ch_id: str,
+        node_name: str,
+        result: dict,
+        persist: bool = True,
+    ) -> None:
         with self._lock:
             bucket = self._node_probe_cache.setdefault(ch_id, {})
             bucket[node_name] = dict(result)
             persisted_bucket = self._persistent.setdefault("node_probes", {}).setdefault(ch_id, {})
             persisted_bucket[node_name] = dict(result)
-            self._save_state()
+            if persist:
+                self._save_state()
             if ch_id in self._snapshots:
                 self._snapshots[ch_id]["node_probes"] = {k: dict(v) for k, v in bucket.items()}
+
+    def prune_channel_node(self, ch_id: str, node_name: str) -> None:
+        """移除通道节点后，同步清理旧体检记录、当前节点引用并刷新快照。"""
+        target = str(node_name or "").strip()
+        if not target:
+            return
+        ch = self.channels.get(ch_id) or {}
+        cfg_nodes = clash_client.list_nodes_from_config(ch.get("config_path"), ch.get("group", ""))
+        with self._lock:
+            bucket = self._node_probe_cache.get(ch_id)
+            if isinstance(bucket, dict):
+                bucket.pop(target, None)
+            persisted_probes = (self._persistent.get("node_probes") or {}).get(ch_id)
+            if isinstance(persisted_probes, dict):
+                persisted_probes.pop(target, None)
+            ch_state = (self._persistent.get("channels") or {}).get(ch_id)
+            if isinstance(ch_state, dict) and str(ch_state.get("last_node") or "").strip() == target:
+                ch_state["last_node"] = ""
+            snap = self._snapshots.get(ch_id)
+            if isinstance(snap, dict):
+                snap["node_probes"] = {
+                    k: dict(v) for k, v in (self._node_probe_cache.get(ch_id) or {}).items()
+                }
+                if cfg_nodes:
+                    snap["nodes"] = [n for n in cfg_nodes if str(n).strip() != target]
+                else:
+                    snap["nodes"] = [n for n in (snap.get("nodes") or []) if str(n).strip() != target]
+                if str(snap.get("current_node") or "").strip() == target:
+                    snap["current_node"] = ""
+            self._save_state()
 
     def _init_default_snapshots(self) -> None:
         for cid, ch in self.channels.items():
@@ -923,6 +960,8 @@ class GuardEngine:
                 "detail": "未能通过该节点探测到出口 IP，建议换其他节点或稍后重试。",
                 "same_as_locked": False,
                 "residential_ok": False,
+                "residential_verified": False,
+                "policy_allowed": False,
                 "block_kind": "unreachable",
             }
 
@@ -941,6 +980,8 @@ class GuardEngine:
                     "detail": "外部归属地接口暂时未返回详情，请稍后再测一次确认运营商属性。",
                     "same_as_locked": same_as_locked,
                     "residential_ok": False,
+                    "residential_verified": False,
+                    "policy_allowed": False,
                     "block_kind": "missing_geo",
                 }
             ok, reason, block_kind = _check_residential_policy(info, ch)
@@ -951,6 +992,8 @@ class GuardEngine:
                     "detail": reason,
                     "same_as_locked": same_as_locked,
                     "residential_ok": False,
+                    "residential_verified": False,
+                    "policy_allowed": False,
                     "block_kind": "blacklist",
                 }
             if block_kind == "country":
@@ -960,6 +1003,8 @@ class GuardEngine:
                     "detail": reason,
                     "same_as_locked": same_as_locked,
                     "residential_ok": False,
+                    "residential_verified": False,
+                    "policy_allowed": False,
                     "block_kind": "country",
                 }
             if ok or (block_kind == "not_whitelisted" and actual_ip in override_ips):
@@ -980,6 +1025,8 @@ class GuardEngine:
                         "detail": detail,
                         "same_as_locked": same_as_locked,
                         "residential_ok": True,
+                        "residential_verified": True,
+                        "policy_allowed": True,
                         "block_kind": "",
                     }
                 return {
@@ -988,6 +1035,8 @@ class GuardEngine:
                     "detail": "切换后出口 IP 将改变，建议先关闭该通道窗口，并勾选「同步设为锁定基准」。",
                     "same_as_locked": False,
                     "residential_ok": True,
+                    "residential_verified": True,
+                    "policy_allowed": False,
                     "block_kind": "ip_diff",
                 }
             return {
@@ -996,6 +1045,8 @@ class GuardEngine:
                 "detail": reason,
                 "same_as_locked": same_as_locked,
                 "residential_ok": False,
+                "residential_verified": False,
+                "policy_allowed": False,
                 "block_kind": "not_whitelisted",
             }
 
@@ -1013,7 +1064,9 @@ class GuardEngine:
                     else "切换时建议勾选「同步设为锁定基准」。"
                 ),
                 "same_as_locked": same_as_locked,
-                "residential_ok": True,
+                "residential_ok": False,
+                "residential_verified": False,
+                "policy_allowed": True,
                 "block_kind": "",
             }
         return {
@@ -1022,6 +1075,8 @@ class GuardEngine:
             "detail": "严锁单 IP 模式下切换会变更出口 IP，建议先关闭该通道窗口，并勾选「同步设为锁定基准」。",
             "same_as_locked": False,
             "residential_ok": False,
+            "residential_verified": False,
+            "policy_allowed": False,
             "block_kind": "ip_diff",
         }
 
@@ -1031,8 +1086,9 @@ class GuardEngine:
         node_name: str,
         force_isolated: bool = False,
         include_ai: bool = False,
+        persist: bool = True,
     ) -> dict:
-        """探测指定节点的延迟与真实出口 IP（可选同步体检 AI 解锁与长连接稳态）。"""
+        """探测指定节点的延迟与真实出口 IP（AI 全面体检强制走独立隔离探针防串号）。"""
         if ch_id not in self.channels or not self.channels[ch_id].get("managed"):
             return {"ok": False, "error": "未知或不可控通道"}
         target_node = str(node_name or "").strip()
@@ -1049,7 +1105,14 @@ class GuardEngine:
         current_node = str(snap.get("current_node") or ch_state.get("last_node") or "")
 
         ai_res = None
-        if not force_isolated and not is_killed and listening and current_node == target_node:
+        use_live_channel = (
+            not force_isolated
+            and not include_ai
+            and not is_killed
+            and listening
+            and current_node == target_node
+        )
+        if use_live_channel:
             try:
                 delay_ms = int(self._test_delay(ch["ctrl_port"], target_node))
             except Exception:
@@ -1058,16 +1121,30 @@ class GuardEngine:
                 ip_info = self._get_exit_ip(ch["port"]) or {}
             except Exception:
                 ip_info = {}
-            assessment = self.assess_node_probe(ch_id, ip_info, ch_state)
-            if include_ai:
-                if ip_info.get("ip") or delay_ms > 0:
-                    try:
-                        ai_res = self._ai_probe_fn(ch["port"], ip_info=ip_info, assessment=assessment)
-                    except TypeError:
-                        ai_res = self._ai_probe_fn(ch["port"])
-                else:
-                    ai_res = ai_probe.make_unreachable_ai_probe(ip_info=ip_info, assessment=assessment)
-            isolated = False
+
+            # 探测完成后校验通道是否已熔断或节点已切换，避免结果串号到旧节点
+            with self._lock:
+                after_state = dict((self._persistent.get("channels") or {}).get(ch_id) or {})
+                after_snap = dict(self._snapshots.get(ch_id) or {})
+            after_killed = bool(after_state.get("killed"))
+            actual_cur = ""
+            try:
+                grp_info = self._get_group(ch["ctrl_port"], ch["group"]) or {}
+                actual_cur = str(grp_info.get("current") or "").strip()
+            except Exception:
+                actual_cur = str(after_snap.get("current_node") or "").strip()
+
+            if after_killed or (actual_cur and actual_cur != target_node):
+                raw = self._probe_node(ch_id, target_node) or {}
+                if not raw.get("ok"):
+                    return {"ok": False, "error": "探测期间通道节点已切换，请重试"}
+                delay_ms = int(raw.get("delay_ms", -1))
+                ip_info = raw.get("ip_info") or {}
+                assessment = self.assess_node_probe(ch_id, ip_info, after_state)
+                isolated = True
+            else:
+                assessment = self.assess_node_probe(ch_id, ip_info, after_state)
+                isolated = False
         else:
             if include_ai:
                 try:
@@ -1118,7 +1195,7 @@ class GuardEngine:
             result["ai_probe"] = ai_res
         elif not include_ai and isinstance(prev_probe.get("ai_probe"), dict) and prev_probe.get("ip") == result["ip"]:
             result["ai_probe"] = prev_probe["ai_probe"]
-        self._record_node_probe(ch_id, target_node, result)
+        self._record_node_probe(ch_id, target_node, result, persist=persist)
         return result
 
     def get_batch_probe_status(self, ch_id: str) -> dict:
@@ -1149,8 +1226,9 @@ class GuardEngine:
         overwrite_manual_tags: bool = False,
         interval_sec: float = 1.5,
         tag_writer_fn: Optional[Callable[..., dict]] = None,
+        batch_tag_writer_fn: Optional[Callable[..., dict]] = None,
     ) -> dict:
-        """启动通道逐条低频串行批量体检（温和间隔防限流，支持随时中止）。"""
+        """启动通道逐条低频串行批量体检（温和间隔防限流，分批落盘，支持随时中止）。"""
         if ch_id not in self.channels or not self.channels[ch_id].get("managed"):
             return {"ok": False, "error": "未知或不可控通道"}
         with self._lock:
@@ -1184,53 +1262,97 @@ class GuardEngine:
 
         def _worker() -> None:
             gap = max(0.0, float(interval_sec))
-            for idx, node_name in enumerate(nodes):
-                if stop_ev.is_set():
+            flush_every = 5
+            pending_tags: list[dict] = []
+            unsaved_probes = 0
+
+            def _flush_batch() -> None:
+                nonlocal unsaved_probes
+                if unsaved_probes > 0:
                     with self._lock:
-                        job["stopped"] = True
-                    break
-                with self._lock:
-                    job["current_node"] = node_name
-                    if ch_id in self._snapshots:
-                        self._snapshots[ch_id]["batch_probe"] = dict(job)
-                try:
-                    res = self.probe_node(ch_id, node_name, include_ai=include_ai)
-                    if not res.get("ok"):
+                        self._save_state()
+                    unsaved_probes = 0
+                if pending_tags and batch_tag_writer_fn is not None:
+                    batch_items = list(pending_tags)
+                    pending_tags.clear()
+                    try:
+                        tr = batch_tag_writer_fn(
+                            ch_id,
+                            batch_items,
+                            source="auto",
+                            skip_if_manual=not overwrite_manual_tags,
+                        ) or {}
                         with self._lock:
-                            job["error_count"] += 1
-                    elif auto_tag and tag_writer_fn is not None:
-                        suggested = ((res.get("ai_probe") or {}).get("suggested_tag") or {})
-                        stxt = str(suggested.get("text") or "").strip()
-                        slvl = str(suggested.get("level") or "info").strip()
-                        if stxt:
-                            try:
-                                tr = tag_writer_fn(
-                                    ch_id,
-                                    node_name,
-                                    text=stxt,
-                                    level=slvl,
-                                    source="auto",
-                                    skip_if_manual=not overwrite_manual_tags,
-                                ) or {}
-                                with self._lock:
-                                    if tr.get("skipped"):
-                                        job["skipped_manual_count"] += 1
-                                    elif tr.get("ok"):
-                                        job["tagged_count"] += 1
-                            except Exception:
-                                pass
-                except Exception:
-                    with self._lock:
-                        job["error_count"] += 1
-                with self._lock:
-                    job["done"] = idx + 1
-                    if ch_id in self._snapshots:
-                        self._snapshots[ch_id]["batch_probe"] = dict(job)
-                if idx + 1 < len(nodes) and gap > 0:
-                    if stop_ev.wait(gap):
+                            job["tagged_count"] += int(tr.get("tagged_count") or 0)
+                            job["skipped_manual_count"] += int(tr.get("skipped_manual_count") or 0)
+                            if ch_id in self._snapshots:
+                                self._snapshots[ch_id]["batch_probe"] = dict(job)
+                    except Exception:
+                        pass
+
+            try:
+                for idx, node_name in enumerate(nodes):
+                    if stop_ev.is_set():
                         with self._lock:
                             job["stopped"] = True
                         break
+                    with self._lock:
+                        job["current_node"] = node_name
+                        if ch_id in self._snapshots:
+                            self._snapshots[ch_id]["batch_probe"] = dict(job)
+                    try:
+                        res = self.probe_node(
+                            ch_id,
+                            node_name,
+                            include_ai=include_ai,
+                            persist=False,
+                        )
+                        if not res.get("ok"):
+                            with self._lock:
+                                job["error_count"] += 1
+                        else:
+                            unsaved_probes += 1
+                            if auto_tag:
+                                suggested = ((res.get("ai_probe") or {}).get("suggested_tag") or {})
+                                stxt = str(suggested.get("text") or "").strip()
+                                slvl = str(suggested.get("level") or "info").strip()
+                                if stxt:
+                                    if batch_tag_writer_fn is not None:
+                                        pending_tags.append({"name": node_name, "text": stxt, "level": slvl})
+                                    elif tag_writer_fn is not None:
+                                        try:
+                                            tr = tag_writer_fn(
+                                                ch_id,
+                                                node_name,
+                                                text=stxt,
+                                                level=slvl,
+                                                source="auto",
+                                                skip_if_manual=not overwrite_manual_tags,
+                                            ) or {}
+                                            with self._lock:
+                                                if tr.get("skipped"):
+                                                    job["skipped_manual_count"] += 1
+                                                elif tr.get("ok"):
+                                                    job["tagged_count"] += 1
+                                        except Exception:
+                                            pass
+                    except Exception:
+                        with self._lock:
+                            job["error_count"] += 1
+                    with self._lock:
+                        job["done"] = idx + 1
+                        if ch_id in self._snapshots:
+                            self._snapshots[ch_id]["batch_probe"] = dict(job)
+                    if unsaved_probes >= flush_every:
+                        _flush_batch()
+                    if idx + 1 < len(nodes) and gap > 0:
+                        if stop_ev.wait(gap):
+                            with self._lock:
+                                job["stopped"] = True
+                            break
+            finally:
+                _flush_batch()
+
             with self._lock:
                 job["running"] = False
                 job["current_node"] = ""
@@ -1664,6 +1786,24 @@ class GuardEngine:
     def reload_from_config(self) -> None:
         """从最新原地更新的 CHANNELS / ACCOUNTS 同步守卫快照并异步探测新通道。"""
         has_new_managed = False
+        cfg_nodes_map = {
+            cid: clash_client.list_nodes_from_config(ch.get("config_path"), ch.get("group", ""))
+            for cid, ch in self.channels.items()
+            if ch.get("managed")
+        }
+        default_bp = {
+            "running": False,
+            "done": 0,
+            "total": 0,
+            "current_node": "",
+            "stopped": False,
+            "auto_tag": False,
+            "tagged_count": 0,
+            "skipped_manual_count": 0,
+            "error_count": 0,
+            "started_at": "",
+            "finished_at": "",
+        }
         with self._lock:
             stale_cids = [cid for cid in list(self._snapshots) if cid not in self.channels]
             for cid in stale_cids:
@@ -1705,6 +1845,7 @@ class GuardEngine:
                     if snap is None:
                         has_new_managed = True
                         self._fail_counts[cid] = 0
+                        bp_job = self._batch_probe_jobs.get(cid)
                         self._snapshots[cid] = {
                             "id": cid,
                             "label": ch["label"],
@@ -1715,7 +1856,11 @@ class GuardEngine:
                             "managed": True,
                             "listening": False,
                             "current_node": saved.get("last_node") or "",
-                            "nodes": [],
+                            "nodes": list(cfg_nodes_map.get(cid) or []),
+                            "node_probes": {
+                                k: dict(v) for k, v in (self._node_probe_cache.get(cid) or {}).items()
+                            },
+                            "batch_probe": dict(bp_job) if bp_job else dict(default_bp),
                             "delay_ms": -1,
                             "actual_ip": None,
                             "ip_info": saved.get("last_ip_info") or {},
@@ -1739,6 +1884,8 @@ class GuardEngine:
                         snap["supports_residential_mode"] = bool(ch.get("trusted_country"))
                         snap["kill_switch"] = bool(saved.get("kill_switch", False))
                         snap["killed"] = bool(saved.get("killed", False))
+                        if cfg_nodes_map.get(cid) and (snap.get("killed") or not snap.get("listening")):
+                            snap["nodes"] = list(cfg_nodes_map[cid])
                         self._fail_counts.setdefault(cid, 0)
 
             notes = self._persistent.setdefault("account_notes", {})
